@@ -1,0 +1,42 @@
+{
+  "expo": {
+    "name": "vehicle-in",
+    "slug": "vehicle-in",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.vehiclein.app",
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "Vehicle OBD uses Bluetooth to connect to your Vgate iCar Pro OBD-II adapter and read vehicle diagnostics.",
+        "NSBluetoothPeripheralUsageDescription": "Vehicle OBD uses Bluetooth to communicate with your OBD-II adapter."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-audio",
+      "expo-sharing",
+      [
+        "react-native-ble-plx",
+        {
+          "isBackgroundEnabled": true,
+          "modes": ["central"],
+          "bluetoothAlwaysPermission": "Vehicle OBD uses Bluetooth to connect to your Vgate iCar Pro OBD-II adapter and read vehicle diagnostics."
+        }
+      ]
+    ]
+  }
+}
