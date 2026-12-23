@@ -21,6 +21,16 @@ export interface ObdAdapterInfo {
   vin?: string;
 }
 
+export interface GeoCoordinates {
+  latitude: number;
+  longitude: number;
+  altitude: number | null;
+  accuracy: number | null;
+  speedMps: number | null;
+  heading: number | null;
+  timestamp: number;
+}
+
 export interface ObdReadingDump {
   id: string;
   timestamp: string;
@@ -28,6 +38,8 @@ export interface ObdReadingDump {
   deviceName: string;
   deviceId: string;
   simulated?: boolean;
+  pidsDiscoveredFromVehicle?: boolean;
+  location?: GeoCoordinates | null;
   adapterInfo: ObdAdapterInfo;
   supportedPids: string[];
   activeDtcs: string[];

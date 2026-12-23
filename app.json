@@ -11,7 +11,12 @@
       "bundleIdentifier": "com.vehiclein.app",
       "infoPlist": {
         "NSBluetoothAlwaysUsageDescription": "Vehicle OBD uses Bluetooth to connect to your Vgate iCar Pro OBD-II adapter and read vehicle diagnostics.",
-        "NSBluetoothPeripheralUsageDescription": "Vehicle OBD uses Bluetooth to communicate with your OBD-II adapter."
+        "NSBluetoothPeripheralUsageDescription": "Vehicle OBD uses Bluetooth to communicate with your OBD-II adapter.",
+        "UIBackgroundModes": [
+          "bluetooth-central",
+          "location",
+          "audio"
+        ]
       }
     },
     "android": {
@@ -29,6 +34,16 @@
     "plugins": [
       "expo-audio",
       "expo-sharing",
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Vehicle OBD uses your location to record GPS coordinates with each OBD reading and keep logging active in the background while driving.",
+          "locationWhenInUsePermission": "Vehicle OBD uses your location to record GPS coordinates with each OBD reading.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
       [
         "react-native-ble-plx",
         {

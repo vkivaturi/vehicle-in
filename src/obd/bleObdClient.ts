@@ -85,6 +85,7 @@ class BleObdClient {
 
   private cachedAdapterInfo: ObdAdapterInfo = {};
   private cachedSupportedPids: string[] = [];
+  private pidsDiscoveredFromVehicle = false;
 
   constructor() {
     try {
@@ -109,6 +110,10 @@ class BleObdClient {
 
   public getBleInitError(): string | null {
     return this.bleInitError;
+  }
+
+  public getPidsDiscoveredFromVehicle(): boolean {
+    return this.pidsDiscoveredFromVehicle;
   }
 
   public getConnectedDevice(): { id: string; name: string } | null {
@@ -226,9 +231,10 @@ class BleObdClient {
       }
     );
 
-    const { adapterInfo, supportedPids } = await this.initializeElm327();
+    const { adapterInfo, supportedPids, discoveredFromVehicle } = await this.initializeElm327();
     this.cachedAdapterInfo = adapterInfo;
     this.cachedSupportedPids = supportedPids;
+    this.pidsDiscoveredFromVehicle = discoveredFromVehicle;
 
     return {
       adapterInfo,
@@ -347,9 +353,25 @@ class BleObdClient {
     return responsePromise;
   }
 
+  private async discoverVehiclePids(): Promise<string[]> {
+    const discoveredPids: string[] = [];
+    for (const group of PID_SUPPORT_GROUPS) {
+      const resp = await this.sendCommand(`01${group}`, 4000);
+      const { pids, hasNextGroup } = parseSupportedPidsBitmask(resp, group);
+      for (const pid of pids) {
+        if (!discoveredPids.includes(pid)) {
+          discoveredPids.push(pid);
+        }
+      }
+      if (!hasNextGroup) break;
+    }
+    return discoveredPids;
+  }
+
   private async initializeElm327(): Promise<{
     adapterInfo: ObdAdapterInfo;
     supportedPids: string[];
+    discoveredFromVehicle: boolean;
   }> {
     const atz = await this.sendCommand('ATZ', 5000);
     await this.sendCommand('ATE0', 2500); // Echo off
@@ -365,17 +387,8 @@ class BleObdClient {
     const vin = parseVin(vinRaw);
 
     // Discover every Mode 01 PID supported by this vehicle
-    const discoveredPids: string[] = [];
-    for (const group of PID_SUPPORT_GROUPS) {
-      const resp = await this.sendCommand(`01${group}`, 4000);
-      const { pids, hasNextGroup } = parseSupportedPidsBitmask(resp, group);
-      for (const pid of pids) {
-        if (!discoveredPids.includes(pid)) {
-          discoveredPids.push(pid);
-        }
-      }
-      if (!hasNextGroup) break;
-    }
+    const discoveredPids = await this.discoverVehiclePids();
+    const discoveredFromVehicle = discoveredPids.length > 0;
 
     return {
       adapterInfo: {
@@ -384,12 +397,14 @@ class BleObdClient {
         batteryVoltage: batteryVoltage.replace(/\s+/g, ' ').trim(),
         vin,
       },
-      supportedPids: discoveredPids.length > 0 ? discoveredPids : [...DEFAULT_FALLBACK_PIDS],
+      supportedPids: discoveredFromVehicle ? discoveredPids : [...DEFAULT_FALLBACK_PIDS],
+      discoveredFromVehicle,
     };
   }
 
   /**
    * Queries ALL available data from the connected OBD-II adapter:
+   * - If initial discovery ran while engine was OFF, automatically re-discovers all vehicle PIDs & VIN
    * - Adapter voltage & protocol
    * - Active (Mode 03) & Pending (Mode 07) DTCs
    * - Every supported Mode 01 PID discovered on this vehicle
@@ -402,6 +417,22 @@ class BleObdClient {
     const startMs = Date.now();
     const rawDump: Record<string, string> = {};
     const pids: Record<string, ObdPidReading> = {};
+
+    // Auto-rediscover full vehicle PID list once ECU wakes up (e.g. engine turned on after connecting)
+    if (!this.pidsDiscoveredFromVehicle) {
+      const discovered = await this.discoverVehiclePids();
+      if (discovered.length > 0) {
+        this.cachedSupportedPids = discovered;
+        this.pidsDiscoveredFromVehicle = true;
+        if (!this.cachedAdapterInfo.vin) {
+          const vinRaw = await this.sendCommand('0902', 3500);
+          const vin = parseVin(vinRaw);
+          if (vin) {
+            this.cachedAdapterInfo.vin = vin;
+          }
+        }
+      }
+    }
 
     const voltageRaw = await this.sendCommand('ATRV', 2000);
     rawDump['ATRV'] = voltageRaw;
@@ -434,6 +465,7 @@ class BleObdClient {
       epochMs: now,
       deviceName: this.connectedDevice.name || this.connectedDevice.localName || 'Vgate iCar Pro',
       deviceId: this.connectedDevice.id,
+      pidsDiscoveredFromVehicle: this.pidsDiscoveredFromVehicle,
       adapterInfo: {
         ...this.cachedAdapterInfo,
         batteryVoltage: voltageRaw.trim() || this.cachedAdapterInfo.batteryVoltage,
@@ -461,6 +493,7 @@ class BleObdClient {
     this.disconnectSub = null;
     this.channel = null;
     this.connectedDevice = null;
+    this.pidsDiscoveredFromVehicle = false;
   }
 
   public async disconnect(): Promise<void> {

@@ -313,19 +313,31 @@ const DTC_PREFIXES = ['P', 'C', 'B', 'U'] as const;
 
 /**
  * Decodes Mode 03 (header 43) or Mode 07 (header 47) DTC responses.
+ * Splits multi-ECU responses line-by-line and handles CAN ISO 15765-4 format
+ * (where `4300` means 0 DTCs, and `43 <count> <dtc1> <dtc2>...` has a 1-byte count prefix).
  */
 export function parseDtcs(raw: string, responseHeader: '43' | '47'): string[] {
-  const cleaned = cleanHexResponse(raw);
-  if (!cleaned || cleaned.length < 4) return [];
-
+  const lines = raw.split(/[\r\n]+/);
   const dtcs: string[] = [];
-  let searchIdx = 0;
 
-  while (searchIdx < cleaned.length) {
-    const headerIdx = cleaned.indexOf(responseHeader, searchIdx);
-    if (headerIdx === -1) break;
+  for (const line of lines) {
+    const cleaned = cleanHexResponse(line);
+    if (!cleaned || cleaned.length < 4) continue;
 
-    const payload = cleaned.slice(headerIdx + 2);
+    const headerIdx = cleaned.indexOf(responseHeader);
+    if (headerIdx === -1) continue;
+
+    let payload = cleaned.slice(headerIdx + 2);
+    // CAN "no DTCs" response: e.g. 4300 or 430000
+    if (payload.length < 4 || /^0+$/.test(payload)) continue;
+
+    // CAN ISO 15765-4 includes a 1-byte DTC count before 2-byte DTC pairs (length = 2 + 4*N)
+    if (payload.length >= 6 && payload.length % 4 === 2) {
+      const count = parseInt(payload.slice(0, 2), 16);
+      if (count === 0) continue;
+      payload = payload.slice(2);
+    }
+
     for (let i = 0; i + 3 < payload.length; i += 4) {
       const chunk = payload.slice(i, i + 4);
       if (chunk === '0000') continue;
@@ -341,8 +353,6 @@ export function parseDtcs(raw: string, responseHeader: '43' | '47'): string[] {
         dtcs.push(code);
       }
     }
-
-    searchIdx = headerIdx + 2 + payload.length;
   }
 
   return dtcs;

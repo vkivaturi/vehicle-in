@@ -7,11 +7,22 @@ import {
   SafeAreaView,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { playReadingBeep, releaseBeepPlayer } from './src/audio/beep';
+import { playReadingBeep, releaseBeepPlayer, setBeepBackgroundEnabled } from './src/audio/beep';
+import {
+  disableBackgroundTracking,
+  enableBackgroundTracking,
+  getLatestCoordinates,
+  refreshCoordinatesOnce,
+  setCoordinatesListener,
+  startForegroundLocation,
+  stopAllLocationTracking,
+} from './src/location/locationTracker';
 import { bleObdClient, generateSimulatedDump } from './src/obd/bleObdClient';
 import {
   appendReading,
@@ -21,9 +32,18 @@ import {
   getStorageOverview,
   MAX_STORAGE_BYTES,
 } from './src/storage/readingsStorage';
-import { DiscoveredDevice, ObdAdapterInfo, ObdReadingDump, StorageStats } from './src/types/obd';
+import {
+  DiscoveredDevice,
+  GeoCoordinates,
+  ObdAdapterInfo,
+  ObdReadingDump,
+  StorageStats,
+} from './src/types/obd';
 
-const POLL_INTERVAL_MS = 30_000;
+const MIN_POLL_SEC = 1;
+const MAX_POLL_SEC = 60;
+const DEFAULT_POLL_SEC = 30;
+const INTERVAL_PRESETS = [1, 5, 10, 30, 60] as const;
 const RECENT_READINGS_LIMIT = 10;
 
 type ConnectionState = 'disconnected' | 'scanning' | 'connecting' | 'connected' | 'simulated';
@@ -36,14 +56,21 @@ export default function App() {
   const [gattProfileName, setGattProfileName] = useState<string | null>(null);
   const [adapterInfo, setAdapterInfo] = useState<ObdAdapterInfo | null>(null);
   const [supportedPidCount, setSupportedPidCount] = useState<number>(0);
+  const [pidsFromVehicle, setPidsFromVehicle] = useState<boolean>(false);
 
   const [devices, setDevices] = useState<DiscoveredDevice[]>([]);
   const [statusMessage, setStatusMessage] = useState<string>('Ready to scan for Vgate iCar Pro');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const [pollIntervalSec, setPollIntervalSec] = useState<number>(DEFAULT_POLL_SEC);
+  const [intervalInput, setIntervalInput] = useState<string>(String(DEFAULT_POLL_SEC));
+  const [backgroundEnabled, setBackgroundEnabled] = useState<boolean>(false);
+  const [currentLocation, setCurrentLocation] = useState<GeoCoordinates | null>(null);
+  const [locationReady, setLocationReady] = useState<boolean>(false);
+
   const [isLogging, setIsLogging] = useState<boolean>(false);
   const [isTakingReading, setIsTakingReading] = useState<boolean>(false);
-  const [secondsToNext, setSecondsToNext] = useState<number>(30);
+  const [secondsToNext, setSecondsToNext] = useState<number>(DEFAULT_POLL_SEC);
 
   const [storageStats, setStorageStats] = useState<StorageStats>({
     readingCount: 0,
@@ -59,13 +86,18 @@ export default function App() {
   const loggingActiveRef = useRef<boolean>(false);
   const pollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nextPollAtRef = useRef<number | null>(null);
+  const pollIntervalMsRef = useRef<number>(DEFAULT_POLL_SEC * 1000);
   const connectionStateRef = useRef<ConnectionState>(connectionState);
 
   useEffect(() => {
     connectionStateRef.current = connectionState;
   }, [connectionState]);
 
-  // Load persisted readings overview on startup
+  useEffect(() => {
+    pollIntervalMsRef.current = pollIntervalSec * 1000;
+  }, [pollIntervalSec]);
+
+  // Load persisted readings overview and start GPS tracking on startup
   useEffect(() => {
     getStorageOverview(RECENT_READINGS_LIMIT)
       .then(({ stats, recentReadings: recent }) => {
@@ -79,19 +111,33 @@ export default function App() {
         console.warn('Failed to load storage overview:', err);
       });
 
+    setCoordinatesListener((coords) => {
+      setCurrentLocation(coords);
+    });
+
+    startForegroundLocation()
+      .then(({ granted }) => {
+        setLocationReady(granted);
+      })
+      .catch(() => {
+        setLocationReady(false);
+      });
+
     return () => {
       loggingActiveRef.current = false;
       if (pollTimeoutRef.current) clearTimeout(pollTimeoutRef.current);
+      setCoordinatesListener(null);
+      stopAllLocationTracking().catch(() => {});
       bleObdClient.stopScan();
       bleObdClient.disconnect().catch(() => {});
       releaseBeepPlayer();
     };
   }, []);
 
-  // 1-second UI countdown ticker while auto-logging
+  // UI countdown ticker while auto-logging
   useEffect(() => {
     if (!isLogging) {
-      setSecondsToNext(30);
+      setSecondsToNext(pollIntervalSec);
       return;
     }
 
@@ -100,10 +146,10 @@ export default function App() {
         const remaining = Math.max(0, Math.ceil((nextPollAtRef.current - Date.now()) / 1000));
         setSecondsToNext(remaining);
       }
-    }, 500);
+    }, 250);
 
     return () => clearInterval(ticker);
-  }, [isLogging]);
+  }, [isLogging, pollIntervalSec]);
 
   const stopLoggingLoop = useCallback(() => {
     loggingActiveRef.current = false;
@@ -126,10 +172,23 @@ export default function App() {
     setStatusMessage('Dumping all available OBD-II data...');
 
     try {
-      const dump =
+      const baseDump =
         mode === 'simulated'
           ? generateSimulatedDump()
           : await bleObdClient.dumpAllAvailableData();
+
+      // Attach latest GPS geo coordinates (non-blocking if watcher already has a fix)
+      const location = getLatestCoordinates() ?? (await refreshCoordinatesOnce());
+      const dump: ObdReadingDump = {
+        ...baseDump,
+        location: location ?? null,
+      };
+
+      if (mode === 'connected') {
+        setSupportedPidCount(dump.supportedPids.length);
+        setPidsFromVehicle(Boolean(dump.pidsDiscoveredFromVehicle));
+        setAdapterInfo(dump.adapterInfo);
+      }
 
       const stats = await appendReading(dump);
       setStorageStats(stats);
@@ -145,6 +204,7 @@ export default function App() {
       const pidCount = Object.keys(dump.pids).length;
       setStatusMessage(
         `Captured ${pidCount} PIDs in ${dump.durationMs} ms` +
+          (dump.location ? ' + GPS' : '') +
           (stats.prunedCount > 0 ? ` (pruned ${stats.prunedCount} oldest)` : '')
       );
       return true;
@@ -169,13 +229,59 @@ export default function App() {
       await takeSingleDump();
       if (!loggingActiveRef.current) return;
 
-      nextPollAtRef.current = Date.now() + POLL_INTERVAL_MS;
-      setSecondsToNext(Math.round(POLL_INTERVAL_MS / 1000));
-      pollTimeoutRef.current = setTimeout(runCycle, POLL_INTERVAL_MS);
+      const delayMs = pollIntervalMsRef.current;
+      nextPollAtRef.current = Date.now() + delayMs;
+      setSecondsToNext(Math.round(delayMs / 1000));
+      pollTimeoutRef.current = setTimeout(runCycle, delayMs);
     };
 
     runCycle();
   }, [takeSingleDump]);
+
+  const applyPollInterval = useCallback(
+    (nextSec: number) => {
+      const clamped = Math.max(MIN_POLL_SEC, Math.min(MAX_POLL_SEC, Math.round(nextSec)));
+      setPollIntervalSec(clamped);
+      setIntervalInput(String(clamped));
+      pollIntervalMsRef.current = clamped * 1000;
+
+      // If currently waiting for the next tick, reschedule immediately with the new interval
+      if (loggingActiveRef.current && pollTimeoutRef.current) {
+        clearTimeout(pollTimeoutRef.current);
+        pollTimeoutRef.current = null;
+        nextPollAtRef.current = Date.now() + clamped * 1000;
+        setSecondsToNext(clamped);
+        pollTimeoutRef.current = setTimeout(() => {
+          loggingActiveRef.current = false;
+          startLoggingLoop();
+        }, clamped * 1000);
+      } else if (!loggingActiveRef.current) {
+        setSecondsToNext(clamped);
+      }
+    },
+    [startLoggingLoop]
+  );
+
+  const handleToggleBackground = useCallback(async (nextValue: boolean) => {
+    setErrorMessage(null);
+    if (nextValue) {
+      const res = await enableBackgroundTracking();
+      if (!res.enabled) {
+        setBackgroundEnabled(false);
+        setErrorMessage(res.error ?? 'Could not enable background mode.');
+        return;
+      }
+      await setBeepBackgroundEnabled(true);
+      setBackgroundEnabled(true);
+      setLocationReady(true);
+      setStatusMessage('Background logging enabled (BLE + GPS stay active with screen locked)');
+    } else {
+      await disableBackgroundTracking();
+      await setBeepBackgroundEnabled(false);
+      setBackgroundEnabled(false);
+      setStatusMessage('Background logging disabled');
+    }
+  }, []);
 
   const handleStartScan = useCallback(async () => {
     setErrorMessage(null);
@@ -242,13 +348,14 @@ export default function App() {
         setGattProfileName(result.profileName);
         setAdapterInfo(result.adapterInfo);
         setSupportedPidCount(result.supportedPids.length);
+        setPidsFromVehicle(bleObdClient.getPidsDiscoveredFromVehicle());
         setConnectionState('connected');
         connectionStateRef.current = 'connected';
         setStatusMessage(
-          `Connected (${result.supportedPids.length} PIDs supported). Starting 30s logger...`
+          `Connected (${result.supportedPids.length} PIDs). Starting ${pollIntervalSec}s logger...`
         );
 
-        // Automatically begin 30-second dumping once connected
+        // Automatically begin dumping once connected
         startLoggingLoop();
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Connection failed';
@@ -257,7 +364,7 @@ export default function App() {
         setStatusMessage('Connection failed');
       }
     },
-    [startLoggingLoop, stopLoggingLoop]
+    [pollIntervalSec, startLoggingLoop, stopLoggingLoop]
   );
 
   const handleStartSimulated = useCallback(() => {
@@ -272,11 +379,12 @@ export default function App() {
       vin: 'SIMULATEDVIN00001',
     });
     setSupportedPidCount(9);
+    setPidsFromVehicle(true);
     setConnectionState('simulated');
     connectionStateRef.current = 'simulated';
-    setStatusMessage('Demo Mode active — taking a dump every 30 seconds');
+    setStatusMessage(`Demo Mode active — taking a dump every ${pollIntervalSec}s`);
     startLoggingLoop();
-  }, [startLoggingLoop]);
+  }, [pollIntervalSec, startLoggingLoop]);
 
   const handleDisconnect = useCallback(async () => {
     stopLoggingLoop();
@@ -286,6 +394,7 @@ export default function App() {
     setGattProfileName(null);
     setAdapterInfo(null);
     setSupportedPidCount(0);
+    setPidsFromVehicle(false);
     setStatusMessage('Disconnected');
   }, [stopLoggingLoop]);
 
@@ -366,7 +475,7 @@ export default function App() {
             </View>
           </View>
           <Text style={styles.subtitle}>
-            Vgate iCar Pro BLE 4.0 • 30s Auto-Dump • 10 MB Ring Buffer
+            Vgate iCar Pro BLE 4.0 • {pollIntervalSec}s Dump • GPS • 10 MB Ring Buffer
           </Text>
           <Text style={styles.statusLine}>{statusMessage}</Text>
           {errorMessage ? <Text style={styles.errorBanner}>{errorMessage}</Text> : null}
@@ -462,7 +571,9 @@ export default function App() {
             <View>
               <Text style={styles.connectedTitle}>{connectedDeviceName}</Text>
               <Text style={styles.deviceMeta}>
-                Profile: {gattProfileName ?? 'BLE'} • Supported PIDs: {supportedPidCount}
+                Profile: {gattProfileName ?? 'BLE'} • PIDs: {supportedPidCount} (
+                {pidsFromVehicle ? 'discovered from ECU' : 'fallback — will auto-discover when engine starts'}
+                )
               </Text>
               {adapterInfo ? (
                 <Text style={styles.deviceMeta}>
@@ -480,20 +591,102 @@ export default function App() {
           )}
         </View>
 
-        {/* 30-Second Auto-Logger Card */}
+        {/* Configurable Auto-Logger, Background Mode & GPS Card */}
         <View style={styles.card}>
           <View style={styles.cardHeaderRow}>
-            <Text style={styles.cardTitle}>2. 30-Second Data Dump</Text>
+            <Text style={styles.cardTitle}>2. Auto-Dump, Interval & Background</Text>
             {isLogging ? (
               <Text style={styles.timerBadge}>
                 {isTakingReading ? 'Reading...' : `Next in ${secondsToNext}s`}
               </Text>
             ) : null}
           </View>
-          <Text style={styles.mutedText}>
-            Captures all supported PIDs, DTCs, and adapter voltage every 30s and plays a beep on
-            each reading.
-          </Text>
+
+          {/* Interval Selector (1s - 60s) */}
+          <Text style={styles.sectionLabel}>Ping Interval (1 – 60 seconds)</Text>
+          <View style={styles.intervalRow}>
+            <TouchableOpacity
+              style={styles.stepButton}
+              onPress={() => applyPollInterval(pollIntervalSec - 1)}
+            >
+              <Text style={styles.stepButtonText}>−</Text>
+            </TouchableOpacity>
+            <TextInput
+              style={styles.intervalInput}
+              keyboardType="number-pad"
+              value={intervalInput}
+              onChangeText={(txt) => {
+                const digits = txt.replace(/[^0-9]/g, '');
+                setIntervalInput(digits);
+                const parsed = parseInt(digits, 10);
+                if (!Number.isNaN(parsed) && parsed >= MIN_POLL_SEC && parsed <= MAX_POLL_SEC) {
+                  applyPollInterval(parsed);
+                }
+              }}
+              onBlur={() => {
+                const parsed = parseInt(intervalInput, 10);
+                applyPollInterval(Number.isNaN(parsed) ? pollIntervalSec : parsed);
+              }}
+              maxLength={2}
+            />
+            <Text style={styles.intervalUnit}>sec</Text>
+            <TouchableOpacity
+              style={styles.stepButton}
+              onPress={() => applyPollInterval(pollIntervalSec + 1)}
+            >
+              <Text style={styles.stepButtonText}>+</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.presetRow}>
+            {INTERVAL_PRESETS.map((sec) => {
+              const active = pollIntervalSec === sec;
+              return (
+                <TouchableOpacity
+                  key={sec}
+                  style={[styles.presetChip, active ? styles.presetChipActive : null]}
+                  onPress={() => applyPollInterval(sec)}
+                >
+                  <Text
+                    style={[styles.presetChipText, active ? styles.presetChipTextActive : null]}
+                  >
+                    {sec}s
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          {/* Background Mode Toggle */}
+          <View style={styles.toggleRow}>
+            <View style={styles.flex1}>
+              <Text style={styles.toggleTitle}>Run in Background</Text>
+              <Text style={styles.mutedText}>
+                {backgroundEnabled
+                  ? 'Active — BLE & GPS logging continues when screen is locked or using Maps'
+                  : 'Keep logging when screen locks or switching apps (requires "Always" Location)'}
+              </Text>
+            </View>
+            <Switch
+              value={backgroundEnabled}
+              onValueChange={handleToggleBackground}
+              trackColor={{ false: '#CBD5E1', true: '#93C5FD' }}
+              thumbColor={backgroundEnabled ? '#2563EB' : '#F8FAFC'}
+            />
+          </View>
+
+          {/* Live GPS Status */}
+          <View style={styles.gpsBox}>
+            <Text style={styles.gpsLabel}>GPS Coordinates:</Text>
+            <Text style={styles.gpsValue}>
+              {currentLocation
+                ? `${currentLocation.latitude.toFixed(5)}, ${currentLocation.longitude.toFixed(5)}` +
+                  (currentLocation.accuracy !== null ? ` (±${currentLocation.accuracy}m)` : '')
+                : locationReady
+                  ? 'Acquiring GPS fix...'
+                  : 'Location permission not granted'}
+            </Text>
+          </View>
 
           <View style={[styles.buttonRow, { marginTop: 12 }]}>
             <TouchableOpacity
@@ -507,7 +700,7 @@ export default function App() {
               onPress={isLogging ? stopLoggingLoop : startLoggingLoop}
             >
               <Text style={isLogging ? styles.buttonSecondaryText : styles.buttonPrimaryText}>
-                {isLogging ? 'Pause 30s Logging' : 'Start 30s Logging'}
+                {isLogging ? `Pause ${pollIntervalSec}s Logging` : `Start ${pollIntervalSec}s Logging`}
               </Text>
             </TouchableOpacity>
 
@@ -649,6 +842,15 @@ export default function App() {
                     Duration: {selectedReading.durationMs} ms • Battery:{' '}
                     {selectedReading.adapterInfo.batteryVoltage ?? '--'} • Protocol:{' '}
                     {selectedReading.adapterInfo.protocol ?? '--'}
+                  </Text>
+                  <Text style={styles.deviceMeta}>
+                    GPS:{' '}
+                    {selectedReading.location
+                      ? `${selectedReading.location.latitude.toFixed(5)}, ${selectedReading.location.longitude.toFixed(5)}` +
+                        (selectedReading.location.altitude !== null
+                          ? ` • Alt ${selectedReading.location.altitude}m`
+                          : '')
+                      : 'Unavailable'}
                   </Text>
                   <Text style={styles.deviceMeta}>
                     Active DTCs:{' '}
@@ -908,6 +1110,109 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#64748B',
     lineHeight: 17,
+  },
+  sectionLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#334155',
+    marginBottom: 6,
+  },
+  intervalRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  stepButton: {
+    width: 38,
+    height: 38,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepButtonText: {
+    fontSize: 20,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  intervalInput: {
+    width: 60,
+    height: 38,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
+    textAlign: 'center',
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  intervalUnit: {
+    fontSize: 13,
+    color: '#475569',
+    fontWeight: '600',
+  },
+  presetRow: {
+    flexDirection: 'row',
+    gap: 6,
+    marginBottom: 14,
+  },
+  presetChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+  },
+  presetChipActive: {
+    borderColor: '#2563EB',
+    backgroundColor: '#DBEAFE',
+  },
+  presetChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  presetChipTextActive: {
+    color: '#1D4ED8',
+  },
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+  },
+  toggleTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  gpsBox: {
+    marginTop: 6,
+    padding: 10,
+    borderRadius: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  gpsLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  gpsValue: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#0F172A',
+    marginTop: 2,
   },
   storageStatsRow: {
     flexDirection: 'row',

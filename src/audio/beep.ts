@@ -4,13 +4,29 @@ import { AudioPlayer, createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 const BEEP_ASSET = require('../../assets/beep.wav');
 
 let audioConfigured = false;
+let backgroundAudioEnabled = false;
 let beepPlayer: AudioPlayer | null = null;
+
+export async function setBeepBackgroundEnabled(enabled: boolean): Promise<void> {
+  backgroundAudioEnabled = enabled;
+  audioConfigured = false;
+  try {
+    await setAudioModeAsync({
+      playsInSilentMode: true,
+      shouldPlayInBackground: enabled,
+      interruptionMode: 'mixWithOthers',
+    });
+    audioConfigured = true;
+  } catch (err) {
+    console.warn('Failed to update audio mode:', err);
+  }
+}
 
 async function ensureBeepReady(): Promise<AudioPlayer> {
   if (!audioConfigured) {
     await setAudioModeAsync({
       playsInSilentMode: true,
-      shouldPlayInBackground: false,
+      shouldPlayInBackground: backgroundAudioEnabled,
       interruptionMode: 'mixWithOthers',
     });
     audioConfigured = true;
