@@ -56,33 +56,42 @@ Expo Go lets you preview the UI, 30-second logger, beep sound, 10 MB storage, an
 
 ---
 
-### Option 2: Real Bluetooth OBD-II on iPhone (Expo Development Build)
+### Option 2: Standalone Offline iPhone App (Recommended for In-Car Use — No Expo / No Internet Needed)
 
-Native Bluetooth (`react-native-ble-plx`) requires an **Expo Development Build** installed on your iPhone.
+To run the app in your car with **no internet connection, no Wi-Fi, and no Expo Go / Metro server**, build and install a **Release** build directly onto your iPhone over USB. In Release mode, all JavaScript and assets (`beep.wav`) are bundled inside the iOS `.app` binary, and Bluetooth works completely offline.
 
-#### A. Local USB Build (macOS + Xcode)
+#### Step-by-step (macOS + Xcode + Free Apple ID)
 
-1. Install **Xcode** from the Mac App Store and select it:
+1. **Install Xcode** from the Mac App Store (free), then point macOS command-line tools to it:
    ```bash
    sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
    ```
-2. On your iPhone, enable **Developer Mode** (*Settings → Privacy & Security → Developer Mode*) and connect it via USB.
-3. Build and install directly onto your connected iPhone:
+2. **Prepare your iPhone**:
+   - Connect your iPhone to your Mac via USB and tap **Trust** on the iPhone.
+   - On your iPhone, enable **Developer Mode**: *Settings → Privacy & Security → Developer Mode → ON* (iPhone will restart).
+3. **Generate the native iOS project** (one-time, or after changing native plugins in `app.json`):
    ```bash
-   npx expo run:ios --device
+   npx expo prebuild --platform ios
    ```
-   *(On first build, open the generated Xcode workspace if prompted to select your Apple ID signing team.)*
+4. **Configure Signing in Xcode** (one-time):
+   - Open `ios/vehiclein.xcworkspace` in Xcode (`open ios/*.xcworkspace`).
+   - Select the **vehiclein** target → **Signing & Capabilities**.
+   - Check **Automatically manage signing**, sign in with your Apple ID under **Team** (a free personal Apple ID works; note free provisioning profiles expire every 7 days and can be re-deployed anytime), and ensure **Bundle Identifier** is unique (e.g. `com.yourname.vehicleobd`).
+5. **Build and install the standalone Release app to your iPhone**:
+   ```bash
+   npx expo run:ios --device --configuration Release
+   ```
+   *(Or in Xcode: select your connected iPhone in the top device bar, choose **Product → Scheme → Edit Scheme → Run → Build Configuration: Release**, and press **Run ▶**.)*
+6. **Trust the developer certificate on iPhone** (first time only):
+   - On your iPhone, go to *Settings → General → VPN & Device Management* → tap your Apple ID → **Trust**.
+7. **Unplug and use offline in your car**:
+   - You can now disconnect the USB cable and turn off Wi-Fi/Cellular. The app launches standalone from your iPhone Home Screen, connects to your Vgate iCar Pro over Bluetooth, logs every 30s with a beep, stores up to 10 MB locally, and lets you export later when you're back online.
 
-#### B. Cloud Build via EAS (No Local Xcode Needed)
+#### Alternative: Cloud Build via EAS (No Local Xcode Needed, Requires Paid Apple Developer Account)
 
 ```bash
 npx eas-cli@latest login
-npx eas-cli@latest build --profile development --platform ios
-```
-
-Install the resulting development build on your iPhone, then start Metro:
-```bash
-npx expo start --dev-client
+npx eas-cli@latest build --profile preview --platform ios
 ```
 
 ---

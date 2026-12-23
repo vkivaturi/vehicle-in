@@ -61,9 +61,9 @@ export async function appendReading(
   };
 }
 
-export async function getStorageOverview(): Promise<{
+export async function getStorageOverview(recentLimit = 10): Promise<{
   stats: StorageStats;
-  latestReading: ObdReadingDump | null;
+  recentReadings: ObdReadingDump[];
 }> {
   const file = getStoreFile();
   if (!file.exists) {
@@ -74,19 +74,20 @@ export async function getStorageOverview(): Promise<{
         maxBytes: MAX_STORAGE_BYTES,
         prunedCount: 0,
       },
-      latestReading: null,
+      recentReadings: [],
     };
   }
 
   const lines = await readAllLines();
   const sizeBytes = file.size;
-  let latestReading: ObdReadingDump | null = null;
+  const recentReadings: ObdReadingDump[] = [];
 
-  if (lines.length > 0) {
+  const sliceStart = Math.max(0, lines.length - recentLimit);
+  for (let i = lines.length - 1; i >= sliceStart; i--) {
     try {
-      latestReading = JSON.parse(lines[lines.length - 1]) as ObdReadingDump;
+      recentReadings.push(JSON.parse(lines[i]) as ObdReadingDump);
     } catch {
-      latestReading = null;
+      // skip malformed line
     }
   }
 
@@ -97,7 +98,7 @@ export async function getStorageOverview(): Promise<{
       maxBytes: MAX_STORAGE_BYTES,
       prunedCount: 0,
     },
-    latestReading,
+    recentReadings,
   };
 }
 

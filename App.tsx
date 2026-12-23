@@ -24,6 +24,7 @@ import {
 import { DiscoveredDevice, ObdAdapterInfo, ObdReadingDump, StorageStats } from './src/types/obd';
 
 const POLL_INTERVAL_MS = 30_000;
+const RECENT_READINGS_LIMIT = 10;
 
 type ConnectionState = 'disconnected' | 'scanning' | 'connecting' | 'connected' | 'simulated';
 
@@ -51,7 +52,8 @@ export default function App() {
     prunedCount: 0,
   });
   const [totalPrunedSession, setTotalPrunedSession] = useState<number>(0);
-  const [latestReading, setLatestReading] = useState<ObdReadingDump | null>(null);
+  const [recentReadings, setRecentReadings] = useState<ObdReadingDump[]>([]);
+  const [selectedReadingId, setSelectedReadingId] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState<boolean>(false);
 
   const loggingActiveRef = useRef<boolean>(false);
@@ -65,10 +67,13 @@ export default function App() {
 
   // Load persisted readings overview on startup
   useEffect(() => {
-    getStorageOverview()
-      .then(({ stats, latestReading: latest }) => {
+    getStorageOverview(RECENT_READINGS_LIMIT)
+      .then(({ stats, recentReadings: recent }) => {
         setStorageStats(stats);
-        setLatestReading(latest);
+        setRecentReadings(recent);
+        if (recent.length > 0) {
+          setSelectedReadingId(recent[0].id);
+        }
       })
       .catch((err) => {
         console.warn('Failed to load storage overview:', err);
@@ -128,7 +133,8 @@ export default function App() {
 
       const stats = await appendReading(dump);
       setStorageStats(stats);
-      setLatestReading(dump);
+      setRecentReadings((prev) => [dump, ...prev].slice(0, RECENT_READINGS_LIMIT));
+      setSelectedReadingId(dump.id);
       if (stats.prunedCount > 0) {
         setTotalPrunedSession((prev) => prev + stats.prunedCount);
       }
@@ -311,7 +317,8 @@ export default function App() {
           onPress: async () => {
             const stats = await clearAllReadings();
             setStorageStats(stats);
-            setLatestReading(null);
+            setRecentReadings([]);
+            setSelectedReadingId(null);
             setTotalPrunedSession(0);
             setStatusMessage('Cleared all stored readings');
           },
@@ -322,7 +329,9 @@ export default function App() {
 
   const isConnectedOrSim = connectionState === 'connected' || connectionState === 'simulated';
   const storagePct = Math.min(100, (storageStats.sizeBytes / storageStats.maxBytes) * 100);
-  const latestPidEntries = latestReading ? Object.values(latestReading.pids) : [];
+  const selectedReading =
+    recentReadings.find((r) => r.id === selectedReadingId) ?? recentReadings[0] ?? null;
+  const selectedPidEntries = selectedReading ? Object.values(selectedReading.pids) : [];
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -573,50 +582,101 @@ export default function App() {
           </Text>
         </View>
 
-        {/* Latest Reading Preview Card */}
+        {/* Past 10 Reading Dumps Card */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Latest OBD Reading Dump</Text>
-          {!latestReading ? (
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.cardTitle}>
+              Recent OBD Reading Dumps ({recentReadings.length}/{RECENT_READINGS_LIMIT})
+            </Text>
+          </View>
+          {recentReadings.length === 0 ? (
             <Text style={styles.mutedText}>
               No readings captured yet. Connect your Vgate iCar Pro (or tap Demo Mode) to start.
             </Text>
           ) : (
             <View>
-              <Text style={styles.deviceMeta}>
-                Time: {new Date(latestReading.epochMs).toLocaleTimeString()} • Duration:{' '}
-                {latestReading.durationMs} ms • Battery:{' '}
-                {latestReading.adapterInfo.batteryVoltage ?? '--'}
-              </Text>
-              <Text style={styles.deviceMeta}>
-                Active DTCs:{' '}
-                {latestReading.activeDtcs.length > 0
-                  ? latestReading.activeDtcs.join(', ')
-                  : 'None'}{' '}
-                • Pending:{' '}
-                {latestReading.pendingDtcs.length > 0
-                  ? latestReading.pendingDtcs.join(', ')
-                  : 'None'}
-              </Text>
+              {/* Selectable list of past 10 readings */}
+              <View style={styles.historyList}>
+                {recentReadings.map((reading, index) => {
+                  const isSelected = selectedReading?.id === reading.id;
+                  const rpmVal = reading.pids['0C']?.value;
+                  const speedVal = reading.pids['0D']?.value;
+                  const pidCount = Object.keys(reading.pids).length;
 
-              <View style={styles.pidTable}>
-                {latestPidEntries.slice(0, 14).map((item) => (
-                  <View key={item.pid} style={styles.pidRow}>
-                    <Text style={styles.pidName} numberOfLines={1}>
-                      [{item.pid}] {item.name}
-                    </Text>
-                    <Text style={styles.pidValue}>
-                      {item.value !== null && item.value !== undefined
-                        ? `${item.value}${item.unit ? ` ${item.unit}` : ''}`
-                        : item.raw || '--'}
-                    </Text>
-                  </View>
-                ))}
-                {latestPidEntries.length > 14 ? (
-                  <Text style={[styles.mutedText, { marginTop: 6 }]}>
-                    + {latestPidEntries.length - 14} more PIDs saved in export file
-                  </Text>
-                ) : null}
+                  return (
+                    <TouchableOpacity
+                      key={reading.id}
+                      style={[
+                        styles.historyRow,
+                        isSelected ? styles.historyRowSelected : null,
+                      ]}
+                      onPress={() => setSelectedReadingId(reading.id)}
+                    >
+                      <View style={styles.flex1}>
+                        <Text
+                          style={[
+                            styles.historyTime,
+                            isSelected ? styles.historyTimeSelected : null,
+                          ]}
+                        >
+                          {index === 0 ? 'Latest • ' : `#${index + 1} • `}
+                          {new Date(reading.epochMs).toLocaleTimeString()}
+                        </Text>
+                        <Text style={styles.historyMeta}>
+                          {pidCount} PIDs
+                          {rpmVal !== undefined && rpmVal !== null ? ` • ${rpmVal} rpm` : ''}
+                          {speedVal !== undefined && speedVal !== null ? ` • ${speedVal} km/h` : ''}
+                          {reading.adapterInfo.batteryVoltage
+                            ? ` • ${reading.adapterInfo.batteryVoltage}`
+                            : ''}
+                        </Text>
+                      </View>
+                      <Text style={isSelected ? styles.historySelectedTag : styles.historyViewTag}>
+                        {isSelected ? 'Viewing' : 'View'}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
+
+              {/* Detailed dump view for the selected reading */}
+              {selectedReading ? (
+                <View style={styles.selectedDetailBox}>
+                  <Text style={styles.selectedDetailTitle}>
+                    Dump Details — {new Date(selectedReading.epochMs).toLocaleString()}
+                  </Text>
+                  <Text style={styles.deviceMeta}>
+                    Duration: {selectedReading.durationMs} ms • Battery:{' '}
+                    {selectedReading.adapterInfo.batteryVoltage ?? '--'} • Protocol:{' '}
+                    {selectedReading.adapterInfo.protocol ?? '--'}
+                  </Text>
+                  <Text style={styles.deviceMeta}>
+                    Active DTCs:{' '}
+                    {selectedReading.activeDtcs.length > 0
+                      ? selectedReading.activeDtcs.join(', ')
+                      : 'None'}{' '}
+                    • Pending:{' '}
+                    {selectedReading.pendingDtcs.length > 0
+                      ? selectedReading.pendingDtcs.join(', ')
+                      : 'None'}
+                  </Text>
+
+                  <View style={styles.pidTable}>
+                    {selectedPidEntries.map((item) => (
+                      <View key={item.pid} style={styles.pidRow}>
+                        <Text style={styles.pidName} numberOfLines={1}>
+                          [{item.pid}] {item.name}
+                        </Text>
+                        <Text style={styles.pidValue}>
+                          {item.value !== null && item.value !== undefined
+                            ? `${item.value}${item.unit ? ` ${item.unit}` : ''}`
+                            : item.raw || '--'}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              ) : null}
             </View>
           )}
         </View>
@@ -875,6 +935,60 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#B45309',
     marginTop: 6,
+  },
+  historyList: {
+    gap: 6,
+    marginBottom: 12,
+  },
+  historyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+  },
+  historyRowSelected: {
+    borderColor: '#2563EB',
+    backgroundColor: '#EFF6FF',
+  },
+  historyTime: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  historyTimeSelected: {
+    color: '#1D4ED8',
+  },
+  historyMeta: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  historySelectedTag: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#2563EB',
+    marginLeft: 8,
+  },
+  historyViewTag: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748B',
+    marginLeft: 8,
+  },
+  selectedDetailBox: {
+    borderTopWidth: 1,
+    borderTopColor: '#CBD5E1',
+    paddingTop: 10,
+  },
+  selectedDetailTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 4,
   },
   pidTable: {
     marginTop: 10,
