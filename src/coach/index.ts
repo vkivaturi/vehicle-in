@@ -1,6 +1,7 @@
 export * from './types';
 export { TripTelemetryTracker, extractInstantTelemetry } from './monitors/telemetryMetrics';
-export { StaticRulesMonitor, DEFAULT_MONITOR_THRESHOLDS } from './monitors/staticRulesMonitor';
+export type { WindowSample } from './monitors/telemetryMetrics';
+export { StaticRulesMonitor } from './monitors/staticRulesMonitor';
 export { HybridReasoningEngine } from './reasoning/reasoningEngine';
 export type { ReasoningEngine, HybridReasoningOptions } from './reasoning/reasoningEngine';
 export { AnnouncementScheduler } from './scheduler/announcementScheduler';

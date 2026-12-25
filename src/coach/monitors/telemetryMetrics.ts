@@ -1,9 +1,16 @@
 import { ObdReadingDump } from '../../types/obd';
-import { InstantTelemetry, TripTelemetrySummary } from '../types';
+import { InstantTelemetry, MonitorRuleConfig, TripTelemetrySummary } from '../types';
 
 // Stoichiometric petrol constants for MAF -> fuel burn estimation
 const PETROL_AIR_FUEL_RATIO = 14.7;
 const PETROL_DENSITY_G_PER_L = 745;
+const DEFAULT_WINDOW_SEC = 300; // 5 minutes
+
+export interface WindowSample {
+  instant: InstantTelemetry;
+  deltaSec: number;
+  fuelPriceInrPerLiter: number;
+}
 
 function readNumericPid(dump: ObdReadingDump, pid: string): number | null {
   const entry = dump.pids[pid];
@@ -38,7 +45,6 @@ export function extractInstantTelemetry(
 
   let fuelRateLph: number | null = null;
   if (mafGramsPerSec !== null && mafGramsPerSec > 0) {
-    // Fuel (L/hr) = (MAF g/s * 3600) / (AFR * density g/L)
     fuelRateLph =
       Math.round(((mafGramsPerSec * 3600) / (PETROL_AIR_FUEL_RATIO * PETROL_DENSITY_G_PER_L)) * 100) /
       100;
@@ -48,7 +54,6 @@ export function extractInstantTelemetry(
   let costPerKmInr: number | null = null;
   if (fuelRateLph !== null && fuelRateLph > 0.05 && speedKmh !== null && speedKmh >= 3) {
     const rawKmpl = speedKmh / fuelRateLph;
-    // Clamp unrealistic spikes during coasting/fuel-cut
     instantKmpl = Math.round(Math.min(45, Math.max(1, rawKmpl)) * 10) / 10;
     costPerKmInr = Math.round((fuelPriceInrPerLiter / instantKmpl) * 100) / 100;
   }
@@ -74,164 +79,199 @@ export function extractInstantTelemetry(
 }
 
 /**
- * Stateful rolling accumulator that maintains live trip fuel-efficiency metrics
- * and eco-driving score on-device.
+ * Sliding-window telemetry tracker (default: past 5 minutes).
+ * Automatically expires samples older than `windowSeconds` so every summary,
+ * Eco Score, and scheduled audio insight reflects recent driving only.
  */
 export class TripTelemetryTracker {
-  private sampleCount = 0;
-  private startedAtMs: number | null = null;
-  private lastUpdatedAtMs: number | null = null;
-  private speedSum = 0;
-  private speedCount = 0;
-  private maxSpeedKmh: number | null = null;
-  private maxRpm: number | null = null;
-  private kmplSum = 0;
-  private kmplCount = 0;
-  private totalIdleSeconds = 0;
-  private continuousIdleSeconds = 0;
-  private harshAccelCount = 0;
-  private highRpmEventCount = 0;
-  private estimatedFuelWastedInr = 0;
-  private latest: InstantTelemetry | null = null;
+  private windowSeconds: number;
+  private samples: WindowSample[] = [];
+
+  constructor(windowSeconds = DEFAULT_WINDOW_SEC) {
+    this.windowSeconds = windowSeconds;
+  }
+
+  public setWindowSeconds(windowSeconds: number): void {
+    this.windowSeconds = Math.max(30, windowSeconds);
+    this.pruneOldSamples(Date.now());
+  }
 
   public reset(): void {
-    this.sampleCount = 0;
-    this.startedAtMs = null;
-    this.lastUpdatedAtMs = null;
-    this.speedSum = 0;
-    this.speedCount = 0;
-    this.maxSpeedKmh = null;
-    this.maxRpm = null;
-    this.kmplSum = 0;
-    this.kmplCount = 0;
-    this.totalIdleSeconds = 0;
-    this.continuousIdleSeconds = 0;
-    this.harshAccelCount = 0;
-    this.highRpmEventCount = 0;
-    this.estimatedFuelWastedInr = 0;
-    this.latest = null;
+    this.samples = [];
   }
 
   public record(
     dump: ObdReadingDump,
-    fuelPriceInrPerLiter = 102
+    fuelPriceInrPerLiter = 102,
+    rules?: MonitorRuleConfig[]
   ): {
     instant: InstantTelemetry;
     previous: InstantTelemetry | null;
     summary: TripTelemetrySummary;
   } {
-    const previous = this.latest;
+    const previous = this.samples.length > 0 ? this.samples[this.samples.length - 1].instant : null;
     const instant = extractInstantTelemetry(dump, fuelPriceInrPerLiter);
 
     const deltaSec =
-      this.lastUpdatedAtMs !== null
-        ? Math.min(120, Math.max(1, Math.round((instant.epochMs - this.lastUpdatedAtMs) / 1000)))
-        : 0;
+      previous !== null
+        ? Math.min(120, Math.max(1, Math.round((instant.epochMs - previous.epochMs) / 1000)))
+        : 5;
 
-    if (this.startedAtMs === null) {
-      this.startedAtMs = instant.epochMs;
-    }
-    this.lastUpdatedAtMs = instant.epochMs;
-    this.sampleCount += 1;
+    this.samples.push({ instant, deltaSec, fuelPriceInrPerLiter });
+    this.pruneOldSamples(instant.epochMs);
 
-    if (instant.speedKmh !== null) {
-      this.speedSum += instant.speedKmh;
-      this.speedCount += 1;
-      this.maxSpeedKmh =
-        this.maxSpeedKmh === null ? instant.speedKmh : Math.max(this.maxSpeedKmh, instant.speedKmh);
-    }
-
-    if (instant.rpm !== null) {
-      this.maxRpm = this.maxRpm === null ? instant.rpm : Math.max(this.maxRpm, instant.rpm);
-    }
-
-    if (instant.instantKmpl !== null) {
-      this.kmplSum += instant.instantKmpl;
-      this.kmplCount += 1;
-    }
-
-    // Track stationary idling (engine running, speed <= 2 km/h)
-    const isIdling =
-      instant.rpm !== null &&
-      instant.rpm >= 400 &&
-      instant.speedKmh !== null &&
-      instant.speedKmh <= 2;
-
-    if (isIdling) {
-      const inc = deltaSec > 0 ? deltaSec : 5;
-      this.totalIdleSeconds += inc;
-      this.continuousIdleSeconds += inc;
-      // Estimate fuel wasted while idling (~0.8 L/hr baseline if MAF unavailable)
-      const idleLph = instant.fuelRateLph ?? 0.8;
-      this.estimatedFuelWastedInr += (idleLph / 3600) * inc * fuelPriceInrPerLiter;
-    } else {
-      this.continuousIdleSeconds = 0;
-    }
-
-    // Track harsh acceleration & high-RPM events
-    const isHarshAccel =
-      (instant.throttlePct !== null &&
-        instant.throttlePct >= 55 &&
-        instant.engineLoadPct !== null &&
-        instant.engineLoadPct >= 75) ||
-      (previous?.rpm !== null &&
-        previous?.rpm !== undefined &&
-        instant.rpm !== null &&
-        instant.rpm - previous.rpm >= 950 &&
-        (instant.speedKmh ?? 0) > 5);
-
-    if (isHarshAccel) {
-      this.harshAccelCount += 1;
-      this.estimatedFuelWastedInr += 2.5;
-    }
-
-    const isHighRpmCity =
-      instant.rpm !== null &&
-      instant.rpm >= 2800 &&
-      instant.speedKmh !== null &&
-      instant.speedKmh >= 15 &&
-      instant.speedKmh <= 70;
-
-    if (isHighRpmCity) {
-      this.highRpmEventCount += 1;
-      this.estimatedFuelWastedInr += 1.5;
-    }
-
-    this.latest = instant;
     return {
       instant,
       previous,
-      summary: this.getSummary(),
+      summary: this.getSummary(rules, instant.epochMs),
     };
   }
 
-  public getSummary(): TripTelemetrySummary {
-    const avgSpeedKmh =
-      this.speedCount > 0 ? Math.round((this.speedSum / this.speedCount) * 10) / 10 : null;
-    const avgKmpl =
-      this.kmplCount > 0 ? Math.round((this.kmplSum / this.kmplCount) * 10) / 10 : null;
+  public getWindowSamples(nowMs = Date.now()): WindowSample[] {
+    this.pruneOldSamples(nowMs);
+    return [...this.samples];
+  }
 
-    // Eco score starts at 100 and deducts penalties for harsh accel, high RPM, and idling
-    const idlePenalty = Math.min(30, Math.floor(this.totalIdleSeconds / 30) * 3);
-    const harshPenalty = Math.min(35, this.harshAccelCount * 6);
-    const rpmPenalty = Math.min(25, this.highRpmEventCount * 4);
+  public getSummary(rules?: MonitorRuleConfig[], nowMs = Date.now()): TripTelemetrySummary {
+    this.pruneOldSamples(nowMs);
+
+    const highRpmThreshold =
+      rules?.find((r) => r.id === 'high_rpm_late_shift')?.threshold ?? 2600;
+    const harshThrottleThreshold =
+      rules?.find((r) => r.id === 'harsh_acceleration')?.threshold ?? 48;
+
+    let speedSum = 0;
+    let speedCount = 0;
+    let maxSpeedKmh: number | null = null;
+    let maxRpm: number | null = null;
+    let maxThrottlePct: number | null = null;
+    let maxCoolantTempC: number | null = null;
+    let kmplSum = 0;
+    let kmplCount = 0;
+    let totalIdleSeconds = 0;
+    let continuousIdleSeconds = 0;
+    let harshAccelCount = 0;
+    let highRpmEventCount = 0;
+    let estimatedFuelWastedInr = 0;
+
+    for (let i = 0; i < this.samples.length; i++) {
+      const { instant, deltaSec, fuelPriceInrPerLiter } = this.samples[i];
+      const prev = i > 0 ? this.samples[i - 1].instant : null;
+
+      if (instant.speedKmh !== null) {
+        speedSum += instant.speedKmh;
+        speedCount += 1;
+        maxSpeedKmh =
+          maxSpeedKmh === null ? instant.speedKmh : Math.max(maxSpeedKmh, instant.speedKmh);
+      }
+
+      if (instant.rpm !== null) {
+        maxRpm = maxRpm === null ? instant.rpm : Math.max(maxRpm, instant.rpm);
+      }
+
+      if (instant.throttlePct !== null) {
+        maxThrottlePct =
+          maxThrottlePct === null
+            ? instant.throttlePct
+            : Math.max(maxThrottlePct, instant.throttlePct);
+      }
+
+      if (instant.coolantTempC !== null) {
+        maxCoolantTempC =
+          maxCoolantTempC === null
+            ? instant.coolantTempC
+            : Math.max(maxCoolantTempC, instant.coolantTempC);
+      }
+
+      if (instant.instantKmpl !== null) {
+        kmplSum += instant.instantKmpl;
+        kmplCount += 1;
+      }
+
+      // Stationary idling (engine running, speed <= 2 km/h)
+      const isIdling =
+        instant.rpm !== null &&
+        instant.rpm >= 400 &&
+        instant.speedKmh !== null &&
+        instant.speedKmh <= 2;
+
+      if (isIdling) {
+        totalIdleSeconds += deltaSec;
+        continuousIdleSeconds += deltaSec;
+        const idleLph = instant.fuelRateLph ?? 0.8;
+        estimatedFuelWastedInr += (idleLph / 3600) * deltaSec * fuelPriceInrPerLiter;
+      } else {
+        continuousIdleSeconds = 0;
+      }
+
+      // Harsh acceleration
+      const isHarshAccel =
+        (instant.throttlePct !== null &&
+          instant.throttlePct >= harshThrottleThreshold &&
+          (instant.engineLoadPct === null || instant.engineLoadPct >= 55)) ||
+        (prev?.rpm !== null &&
+          prev?.rpm !== undefined &&
+          instant.rpm !== null &&
+          instant.rpm - prev.rpm >= 900 &&
+          (instant.speedKmh ?? 0) > 5);
+
+      if (isHarshAccel) {
+        harshAccelCount += 1;
+        estimatedFuelWastedInr += 2.5;
+      }
+
+      // High RPM in city speeds
+      const isHighRpmCity =
+        instant.rpm !== null &&
+        instant.rpm >= highRpmThreshold &&
+        instant.speedKmh !== null &&
+        instant.speedKmh >= 15 &&
+        instant.speedKmh <= 70;
+
+      if (isHighRpmCity) {
+        highRpmEventCount += 1;
+        estimatedFuelWastedInr += 1.5;
+      }
+    }
+
+    const avgSpeedKmh =
+      speedCount > 0 ? Math.round((speedSum / speedCount) * 10) / 10 : null;
+    const avgKmpl =
+      kmplCount > 0 ? Math.round((kmplSum / kmplCount) * 10) / 10 : null;
+
+    const idlePenalty = Math.min(30, Math.floor(totalIdleSeconds / 30) * 3);
+    const harshPenalty = Math.min(35, harshAccelCount * 6);
+    const rpmPenalty = Math.min(25, highRpmEventCount * 4);
     const ecoScore = Math.max(10, Math.min(100, 100 - idlePenalty - harshPenalty - rpmPenalty));
 
+    const first = this.samples[0]?.instant ?? null;
+    const latest = this.samples[this.samples.length - 1]?.instant ?? null;
+
     return {
-      sampleCount: this.sampleCount,
-      startedAtMs: this.startedAtMs,
-      lastUpdatedAtMs: this.lastUpdatedAtMs,
+      windowSeconds: this.windowSeconds,
+      sampleCount: this.samples.length,
+      startedAtMs: first?.epochMs ?? null,
+      lastUpdatedAtMs: latest?.epochMs ?? null,
       avgSpeedKmh,
-      maxSpeedKmh: this.maxSpeedKmh,
-      maxRpm: this.maxRpm,
+      maxSpeedKmh,
+      maxRpm,
+      maxThrottlePct,
+      maxCoolantTempC,
       avgKmpl,
-      totalIdleSeconds: this.totalIdleSeconds,
-      continuousIdleSeconds: this.continuousIdleSeconds,
-      harshAccelCount: this.harshAccelCount,
-      highRpmEventCount: this.highRpmEventCount,
-      estimatedFuelWastedInr: Math.round(this.estimatedFuelWastedInr * 10) / 10,
+      totalIdleSeconds,
+      continuousIdleSeconds,
+      harshAccelCount,
+      highRpmEventCount,
+      estimatedFuelWastedInr: Math.round(estimatedFuelWastedInr * 10) / 10,
       ecoScore,
-      latest: this.latest,
+      latest,
     };
+  }
+
+  private pruneOldSamples(nowMs: number): void {
+    const cutoffMs = nowMs - this.windowSeconds * 1000;
+    while (this.samples.length > 0 && this.samples[0].instant.epochMs < cutoffMs) {
+      this.samples.shift();
+    }
   }
 }

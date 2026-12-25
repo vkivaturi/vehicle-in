@@ -9,8 +9,11 @@ import {
   CoachConfig,
   CoachStateSnapshot,
   CoachSuggestion,
+  ConfigurableRuleId,
   DEFAULT_COACH_CONFIG,
   MonitorAlert,
+  MonitorRuleConfig,
+  ScheduledAnnouncement,
 } from '../types';
 
 export type CoachStateListener = (snapshot: CoachStateSnapshot) => void;
@@ -19,19 +22,16 @@ export type CoachStateListener = (snapshot: CoachStateSnapshot) => void;
  * Orchestrator Layer:
  * Connects all 6 layers of the Voice Eco-Driving Coach & Diagnostic Assistant:
  *
- *   [Feature 1 — Proactive Fuel-Saving Coach (Active)]
- *   ObdReadingDump
- *     -> TripTelemetryTracker + StaticRulesMonitor (Monitoring)
- *     -> HybridReasoningEngine (Static Rules + Sarvam Translate / OpenAI LLM)
- *     -> AnnouncementScheduler (Priority Queue + Cooldowns + Periodic Timer)
- *     -> SarvamTtsService (Bulbul TTS + expo-audio playback)
+ *   [Feature 1 — 5-Minute Window Fuel-Saving Coach (Manual Audio Playback)]
+ *   - Continuously records incoming ObdReadingDump into a 5-minute sliding window.
+ *   - Every `tipFrequencySec` (default: 60s = 1 minute), evaluates all enabled
+ *     Monitor Rules locally over the past 5 minutes (ZERO cloud API cost) and
+ *     surfaces the top actionable insight in the UI.
+ *   - Sarvam Translate + Sarvam Bulbul TTS are ONLY called when the user
+ *     explicitly taps "Play tip", a tip's Play button, or "Test voice".
  *
  *   [Feature 2 — Driver Voice Q&A (Skeleton)]
- *   Driver Audio / Text Query
- *     -> SarvamSttService (Saaras STT)
- *     -> HybridReasoningEngine.answerDriverQuery (OpenAI LLM + OBD Summary)
- *     -> AnnouncementScheduler (High Priority)
- *     -> SarvamTtsService (Bulbul TTS)
+ *   Driver Audio / Text Query -> SarvamSttService -> HybridReasoningEngine -> SarvamTtsService
  */
 export class CoachOrchestrator {
   private config: CoachConfig;
@@ -43,13 +43,14 @@ export class CoachOrchestrator {
   private stt: SttService;
 
   private recentReadings: ObdReadingDump[] = [];
+  private localInsights: ScheduledAnnouncement[] = [];
   private isProcessing = false;
   private lastError: string | null = null;
   private listeners = new Set<CoachStateListener>();
 
   constructor(initialConfig: Partial<CoachConfig> = {}) {
     this.config = { ...DEFAULT_COACH_CONFIG, ...initialConfig };
-    this.tracker = new TripTelemetryTracker();
+    this.tracker = new TripTelemetryTracker(this.config.analysisWindowSec);
     this.monitor = new StaticRulesMonitor();
     this.reasoning = new HybridReasoningEngine({
       openAiApiKey: this.config.openAiApiKey,
@@ -61,7 +62,7 @@ export class CoachOrchestrator {
     this.scheduler = new AnnouncementScheduler({
       minAnnouncementGapSec: this.config.minAnnouncementGapSec,
       perRuleCooldownSec: this.config.perRuleCooldownSec,
-      periodicSummarySec: this.config.periodicSummarySec,
+      periodicSummarySec: this.config.tipFrequencySec,
     });
 
     this.scheduler.setHandlers({
@@ -73,9 +74,10 @@ export class CoachOrchestrator {
           model: this.config.ttsModel,
         });
       },
+      // Runs 100% locally on schedule — generates text insights with ZERO Sarvam cloud calls
       onPeriodicTick: async () => {
         if (!this.config.enabled) return;
-        await this.announcePeriodicSummary();
+        this.evaluatePastWindowLocally();
       },
       onChange: () => {
         this.emitState();
@@ -99,6 +101,7 @@ export class CoachOrchestrator {
     const wasEnabled = this.config.enabled;
     this.config = { ...this.config, ...partial };
 
+    this.tracker.setWindowSeconds(this.config.analysisWindowSec);
     this.tts.updateConfig({ apiKey: this.config.sarvamApiKey });
     this.stt.updateApiKey(this.config.sarvamApiKey);
     if (this.reasoning instanceof HybridReasoningEngine) {
@@ -111,7 +114,7 @@ export class CoachOrchestrator {
     this.scheduler.updateConfig({
       minAnnouncementGapSec: this.config.minAnnouncementGapSec,
       perRuleCooldownSec: this.config.perRuleCooldownSec,
-      periodicSummarySec: this.config.periodicSummarySec,
+      periodicSummarySec: this.config.tipFrequencySec,
     });
 
     if (this.config.enabled && !wasEnabled) {
@@ -125,80 +128,130 @@ export class CoachOrchestrator {
     this.emitState();
   }
 
+  public getMonitorRules(): MonitorRuleConfig[] {
+    return this.monitor.getRules();
+  }
+
+  public updateMonitorRule(
+    id: ConfigurableRuleId,
+    patch: Partial<Pick<MonitorRuleConfig, 'enabled' | 'threshold'>>
+  ): void {
+    this.monitor.updateRule(id, patch);
+    this.emitState();
+  }
+
+  public resetMonitorRules(): void {
+    this.monitor.resetRules();
+    this.emitState();
+  }
+
   public setBackgroundAudioEnabled(enabled: boolean): void {
     this.tts.updateConfig({ backgroundAudioEnabled: enabled });
   }
 
   /**
-   * Feature 1 Entrypoint: Called whenever a new OBD-II reading dump is captured.
-   * Always updates local trip fuel metrics; only announces via Sarvam TTS when enabled.
+   * Continuously records every OBD-II reading into the 5-minute sliding window.
+   * Never auto-plays audio or calls Sarvam cloud APIs.
    */
   public async processObdReading(dump: ObdReadingDump): Promise<void> {
-    this.recentReadings = [dump, ...this.recentReadings].slice(0, 30);
-    const { instant, previous, summary } = this.tracker.record(
-      dump,
-      this.config.fuelPriceInrPerLiter
-    );
+    const cutoffMs = dump.epochMs - this.config.analysisWindowSec * 1000;
+    this.recentReadings = [dump, ...this.recentReadings].filter((r) => r.epochMs >= cutoffMs);
+
+    const rules = this.monitor.getRules();
+    this.tracker.record(dump, this.config.fuelPriceInrPerLiter, rules);
 
     this.emitState();
-
-    if (!this.config.enabled) {
-      return;
-    }
-
-    const alerts = this.monitor.evaluate(instant, previous, summary);
-    if (alerts.length === 0) {
-      return;
-    }
-
-    // Pick the highest-priority eligible alert for this reading cycle
-    const eligible = alerts.find((a) =>
-      this.scheduler.canFireRule(a.ruleId, a.priority === 'critical')
-    );
-    if (!eligible) {
-      return;
-    }
-
-    await this.enqueueMonitorAlert(eligible, false);
   }
 
   /**
-   * Manually trigger a spoken eco-driving summary right now (useful for testing or on-demand check-in).
+   * Local-only scheduled evaluation over the past 5 minutes of OBD readings.
+   * Adds the top insight to `localInsights` (status: 'ready') without making any cloud TTS calls.
    */
-  public async announcePeriodicSummary(bypassCooldown = false): Promise<void> {
-    const summary = this.tracker.getSummary();
-    const alert = this.monitor.buildPeriodicSummaryAlert(summary);
-    if (!alert) {
-      return;
+  public evaluatePastWindowLocally(): MonitorAlert | null {
+    const now = Date.now();
+    const rules = this.monitor.getRules();
+    const samples = this.tracker.getWindowSamples(now);
+    if (samples.length === 0) {
+      return null;
     }
-    await this.enqueueMonitorAlert(alert, bypassCooldown);
+
+    const summary = this.tracker.getSummary(rules, now);
+    const alerts = this.monitor.evaluateWindow(summary, samples);
+    const chosenAlert = alerts[0] ?? this.monitor.buildPeriodicSummaryAlert(summary);
+    if (!chosenAlert) {
+      return null;
+    }
+
+    const item: ScheduledAnnouncement = {
+      suggestion: {
+        id: chosenAlert.id,
+        source: 'static_rule',
+        ruleId: chosenAlert.ruleId,
+        priority: chosenAlert.priority,
+        title: chosenAlert.title,
+        textEn: chosenAlert.message,
+        spokenText: chosenAlert.message,
+        languageCode: this.config.languageCode,
+        createdAtMs: now,
+      },
+      enqueuedAtMs: now,
+      status: 'ready',
+    };
+
+    this.localInsights = [item, ...this.localInsights].slice(0, 12);
+    this.emitState();
+    return chosenAlert;
   }
 
   /**
-   * Direct TTS test helper so the user can verify their Sarvam API key, language,
-   * and speaker immediately without waiting for a driving rule to trigger.
+   * Manual button action: Evaluates the past 5 minutes of readings (or speaks a helpful
+   * status if no readings yet), translates via Sarvam, and plays via Sarvam Bulbul TTS.
+   */
+  public async playLatestTip(): Promise<void> {
+    const now = Date.now();
+    const rules = this.monitor.getRules();
+    const samples = this.tracker.getWindowSamples(now);
+
+    if (samples.length === 0) {
+      await this.speakTestAnnouncement(
+        'No driving readings captured in the past five minutes yet. Start Drive or Demo mode to get fuel saving tips.'
+      );
+      return;
+    }
+
+    const summary = this.tracker.getSummary(rules, now);
+    const alerts = this.monitor.evaluateWindow(summary, samples);
+    const chosenAlert = alerts[0] ?? this.monitor.buildPeriodicSummaryAlert(summary);
+    if (!chosenAlert) {
+      return;
+    }
+
+    await this.enqueueMonitorAlert(chosenAlert, true);
+  }
+
+  /**
+   * Direct TTS test / replay helper (only called on explicit button tap).
    */
   public async speakTestAnnouncement(customText?: string): Promise<void> {
     const testText =
       customText?.trim() ||
-      'Sarvam Voice Coach is active. Smooth acceleration and less idling will help you save fuel on this drive.';
+      'Sarvam Voice Coach is ready. Tap Play tip whenever you want a fuel saving update based on your past five minutes of driving.';
 
-    const fakeAlert: MonitorAlert = {
+    const testAlert: MonitorAlert = {
       id: `test-${Date.now()}`,
       ruleId: 'eco_driving_positive',
       priority: 'high',
-      title: 'Voice Coach Test',
+      title: 'Voice Coach',
       message: testText,
       timestampMs: Date.now(),
       metricsSnapshot: {},
     };
 
-    await this.enqueueMonitorAlert(fakeAlert, true);
+    await this.enqueueMonitorAlert(testAlert, true);
   }
 
   /**
    * Feature 2 Skeleton Entrypoint (Voice Query):
-   * Transcribes driver audio via Sarvam STT -> answers via Reasoning -> speaks via Sarvam TTS.
    */
   public async handleDriverVoiceQuery(audioFileUri: string): Promise<void> {
     this.isProcessing = true;
@@ -226,7 +279,6 @@ export class CoachOrchestrator {
 
   /**
    * Feature 2 Skeleton Entrypoint (Text Query):
-   * Routes a driver question through the Reasoning Layer and speaks the answer via Sarvam TTS.
    */
   public async handleDriverTextQuery(queryText: string): Promise<void> {
     this.isProcessing = true;
@@ -234,9 +286,10 @@ export class CoachOrchestrator {
     this.emitState();
 
     try {
+      const rules = this.monitor.getRules();
       const reasoningResult = await this.reasoning.answerDriverQuery({
         queryText,
-        summary: this.tracker.getSummary(),
+        summary: this.tracker.getSummary(rules),
         recentReadings: this.recentReadings,
         languageCode: this.config.languageCode,
       });
@@ -270,6 +323,7 @@ export class CoachOrchestrator {
 
   public resetSession(): void {
     this.recentReadings = [];
+    this.localInsights = [];
     this.tracker.reset();
     this.scheduler.reset();
     this.tts.stop();
@@ -282,13 +336,20 @@ export class CoachOrchestrator {
 
   public getSnapshot(): CoachStateSnapshot {
     const sched = this.scheduler.getState();
+    const rules = this.monitor.getRules();
+    // Merge spoken history + local ready insights sorted newest first
+    const combined = [...sched.recentAnnouncements, ...this.localInsights]
+      .sort((a, b) => b.enqueuedAtMs - a.enqueuedAtMs)
+      .slice(0, 15);
+
     return {
       enabled: this.config.enabled,
       isSpeaking: sched.isSpeaking,
       isProcessing: this.isProcessing,
       queueLength: sched.queueLength,
-      tripSummary: this.tracker.getSummary(),
-      recentAnnouncements: sched.recentAnnouncements,
+      tripSummary: this.tracker.getSummary(rules),
+      monitorRules: rules,
+      recentAnnouncements: combined,
       lastError: this.lastError,
       lastSpokenAtMs: sched.lastSpokenAtMs,
     };
@@ -300,9 +361,10 @@ export class CoachOrchestrator {
     this.emitState();
 
     try {
+      const rules = this.monitor.getRules();
       const result = await this.reasoning.generateDrivingSuggestion({
         alert,
-        summary: this.tracker.getSummary(),
+        summary: this.tracker.getSummary(rules),
         languageCode: this.config.languageCode,
       });
 

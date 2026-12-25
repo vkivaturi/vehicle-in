@@ -168,7 +168,7 @@ export function VoiceCoachCard() {
           ]}
           disabled={!hasApiKey || tripSummary.sampleCount === 0 || isProcessing}
           onPress={() => {
-            coachOrchestrator.announcePeriodicSummary(true).catch(() => {});
+            coachOrchestrator.playLatestTip().catch(() => {});
           }}
         >
           <Text style={styles.buttonOutlineText}>Speak Summary</Text>
