@@ -75,26 +75,28 @@ Each stored/exported reading record includes:
 To turn raw real-time OBD-II telemetry into immediate fuel savings and hands-free vehicle insights, the application introduces a **6-layer Voice & Coaching Architecture** delivering two primary end-to-end capabilities:
 
 ### 5.1 Core Capabilities
-1. **Real-Time Fuel-Saving Driving Coach (Automatic Suggestions)**
-   - Continuously analyzes live OBD-II telemetry (RPM, speed, throttle position, engine load, MAF air flow, coolant temp, fuel trims, and idling duration) as the user drives.
-   - Automatically detects fuel-wasting driving patterns (harsh acceleration, high-RPM late upshifting, excessive stationary idling, cold-engine revving, rich fuel trim anomalies) and estimates fuel/cost impact (₹).
-   - Announces timely, actionable coaching suggestions hands-free in multiple Indian languages via **Sarvam AI Text-to-Speech (Bulbul)** without requiring the driver to look at the screen.
-2. **Conversational Vehicle Insights Q&A (Driver Queries)**
-   - Allows the driver to ask natural-language voice questions in Indian languages or English about accumulated OBD-II data—such as pollution/emissions indicators (fuel trims, O2/catalyst, DTCs), average speed, fuel efficiency, trip summaries, and engine health.
-   - Uses **Sarvam AI Speech-to-Text (Saaras)** to transcribe driver speech, routes queries through the **Reasoning Layer** grounded in local OBD metrics, and speaks concise answers back via **Sarvam AI TTS (Bulbul)**.
+1. **Real-Time Fuel-Saving Driving Coach (5-Minute Sliding Window + On-Tap Sarvam Audio)**
+   - Continuously analyzes live OBD-II telemetry (RPM, speed, throttle position, engine load, MAF air flow, coolant temp, fuel trims, and idling duration) over a **rolling 5-minute window**.
+   - Evaluates **user-configurable Monitor Rules** locally on schedule (default every 1 minute, zero cloud cost) to detect harsh acceleration, high-RPM late upshifting, excessive stationary idling, engine overheating, and rich fuel trims, estimating fuel/cost impact (₹).
+   - Speaks concise, actionable coaching suggestions on demand (when the driver taps **Play tip** or a tip's Play button) in **11 Indian languages** (`en-IN`, `hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, `mr-IN`, `bn-IN`, `od-IN`, `gu-IN`, `ml-IN`, `pa-IN`) via **Sarvam Translate (`mayura:v1`)** + **Sarvam Bulbul TTS (`bulbul:v3`)**.
+2. **Hold-to-Ask Conversational Vehicle Insights Q&A (100% Sarvam AI Stack)**
+   - Drivers press and hold **Hold to ask** in the Coach tab to ask voice questions in any Indian language or English.
+   - **Sarvam Saaras STT (`saaras:v4`)** transcribes the driver's speech, **Sarvam Chat LLM (`sarvam-105b-conversations`)** reasons over the question using a **modular OBD Tool Registry**, and **Sarvam Translate + Bulbul TTS** speaks the answer back over speakers / car Bluetooth — all powered by a **single Sarvam API key**.
+   - **Initial Tool:** `get_average_speed_last_5_min` (calculates average, min, and max speed over the past 5 minutes of OBD readings). For unsupported queries, the assistant informs the driver that only average speed is currently supported; additional modular tools (pollution/fuel trims, mileage, idling, DTCs) plug into the same registry.
 
 ### 5.2 Layered Application Architecture
 
 | Layer | Responsibility | Implementation Stack |
 | :--- | :--- | :--- |
-| **1. Monitoring Layer** | Continuously inspects incoming OBD-II readings and trip history using deterministic static rules + rolling telemetry metrics (km/L, ₹/km, idling time, harsh acceleration, RPM bands, fuel trims, DTCs). Emits structured `MonitorAlert` events. | Local TypeScript (`src/coach/monitors/`) — deterministic, zero-latency, 100% on-device. |
-| **2. Reasoning Layer** | Combines **static eco-driving rules** (instant, zero-hallucination coaching templates) with an **OpenAI LLM** (personalized fuel coaching, nuanced multi-metric synthesis, and general OBD Q&A over summarized telemetry). | Hybrid: Static Rules Engine + OpenAI LLM (`src/coach/reasoning/`). |
-| **3. Scheduler Layer** | Controls *when* and *what* gets announced to the driver so voice guidance is helpful rather than distracting: priority queue (critical > high > medium > low), per-rule cooldowns, global minimum announcement spacing, and periodic trip summary intervals. | Local TypeScript (`src/coach/scheduler/`). |
-| **4. Text-to-Speech (TTS) Layer** | Converts coaching suggestions and Q&A answers into natural, multilingual Indian-language speech (`en-IN`, `hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, `mr-IN`, `bn-IN`, `gu-IN`, `ml-IN`, `pa-IN`) and plays audio cleanly through iOS/Android speakers or car Bluetooth. | **Sarvam AI SDK / Bulbul TTS** (`src/coach/tts/`) + `expo-audio`. |
-| **5. Speech-to-Text (STT) Layer** | Captures driver voice queries via microphone and transcribes multilingual/code-mixed Indian speech into text for the Reasoning Layer. | **Sarvam AI Saaras STT** (`src/coach/stt/`) + `expo-audio`. |
-| **6. Orchestrator Layer** | Coordinates the end-to-end lifecycle: ingests each `ObdReadingDump`, feeds Monitors → Reasoning → Scheduler → Sarvam TTS for proactive coaching, and handles Driver Voice → Sarvam STT → Reasoning → Sarvam TTS for on-demand Q&A. | Central Coordinator (`src/coach/orchestrator/`). |
+| **1. Monitoring Layer** | Maintains a rolling **5-minute sliding window** of OBD-II readings, computes Eco Score / km/L / ₹ wasted, and evaluates user-configurable static rules (`Settings → Monitor rules`). | Local TypeScript (`src/coach/monitors/`) — deterministic, zero-latency, 100% on-device. |
+| **2. Modular Tool Registry** | Exposes structured, self-contained OBD calculation functions to the Reasoning LLM. Ships with `get_average_speed_last_5_min` and is designed to plug in new tools cleanly. | Local TypeScript (`src/coach/tools/`). |
+| **3. Reasoning Layer** | Combines **static eco-driving rules** (Feature 1) with **Sarvam Chat LLM (`sarvam-105b-conversations`)** tool-calling (Feature 2) + **Sarvam Translate (`mayura:v1`)** localization. | Official `sarvamai` SDK (`sarvamai/chat`, `sarvamai/text`) (`src/coach/reasoning/`). |
+| **4. Scheduler Layer** | Manages local periodic insight checks (`30 s` / `1 min` / `2 min` / `5 min`), priority queue, cooldowns, and serialized audio playback. | Local TypeScript (`src/coach/scheduler/`). |
+| **5. Text-to-Speech (TTS) Layer** | Synthesizes natural multilingual Indian-language speech across 11 languages (including Bengali & Odia) and plays WAV audio cleanly through speakers / car Bluetooth. | Official `sarvamai/textToSpeech` (`bulbul:v3`) + `expo-audio` (`src/coach/tts/`). |
+| **6. Speech-to-Text (STT) Layer** | Captures Hold-to-Ask voice queries via microphone (`expo-audio` `useAudioRecorder`) and transcribes multilingual/code-mixed speech. | Official `sarvamai/speechToText` (`saaras:v4`) + `expo-audio` (`src/coach/stt/`). |
+| **7. Orchestrator Layer** | Central coordinator managing OBD ingestion, 5-minute window evaluation, Hold-to-Ask voice Q&A turns, and reactive UI snapshots. | `CoachOrchestrator` (`src/coach/orchestrator/`). |
 
 ### 5.3 Implementation Phasing
-- **Phase 1 (Current Milestone):** Full 6-layer skeleton framework with working **Monitoring static rules**, **Scheduler**, **Orchestrator**, and **Sarvam AI Text-to-Speech (Bulbul)** audio announcements + Voice Coach UI controls (API key, language/speaker selection, live eco-insights, manual test speech).
-- **Phase 2 (Next):** Connect **OpenAI LLM** inside the Reasoning Layer for rich personalized coaching and general OBD Q&A (pollution, average speed, trip analytics), and wire **Sarvam AI Saaras STT** microphone capture for hands-free voice queries.
-- **Future Directions:** Trip segmentation, manufacturer-specific extended PIDs (Mode 22), and drop-in migration to **Sarvam Edge** on-device runtimes for 100% offline multilingual voice coaching.
+- **Phase 1 (Completed):** Colour Block 5-screen UI (Drive split hero, Readings, Reading Detail, Coach, Settings + Monitor Rules sub-page), 5-minute sliding window monitors, configurable rules, and manual-tap Sarvam Bulbul TTS across 11 Indian languages.
+- **Phase 2 (Completed — Modular Foundation):** **Hold-to-Ask** voice Q&A powered end-to-end by a single Sarvam API key (`Saaras v4` STT → `sarvam-105b-conversations` Reasoning + `ObdToolRegistry` → `Mayura` Translate → `Bulbul v3` TTS) with the initial `get_average_speed_last_5_min` tool and scope guard.
+- **Phase 3 (Next):** Register additional modular tools in `ObdToolRegistry` (fuel efficiency/km/L, pollution/fuel trims, idling waste, active DTCs, coolant/battery health), trip segmentation, and drop-in migration to **Sarvam Edge** on-device runtimes.

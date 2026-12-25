@@ -1,6 +1,13 @@
 import type { SarvamAI } from 'sarvamai';
+import { ChatClient } from 'sarvamai/chat';
 import { TextClient } from 'sarvamai/text';
+import { WindowSample } from '../monitors/telemetryMetrics';
+import { defaultObdToolRegistry, ObdToolRegistry } from '../tools/obdToolRegistry';
 import { ReasoningAlertInput, ReasoningQueryInput, ReasoningResult } from '../types';
+
+export interface ReasoningQueryWithSamplesInput extends ReasoningQueryInput {
+  windowSamples: WindowSample[];
+}
 
 export interface ReasoningEngine {
   /**
@@ -9,60 +16,68 @@ export interface ReasoningEngine {
   generateDrivingSuggestion(input: ReasoningAlertInput): Promise<ReasoningResult>;
 
   /**
-   * Feature 2 (Skeleton): Answer general driver questions about OBD data
-   * (pollution/emissions, average speed, fuel efficiency, engine health, etc.).
+   * Feature 2: Answer driver voice/text queries using Sarvam Reasoning LLM + modular OBD tools.
    */
-  answerDriverQuery(input: ReasoningQueryInput): Promise<ReasoningResult>;
+  answerDriverQuery(input: ReasoningQueryWithSamplesInput): Promise<ReasoningResult>;
 }
 
 export interface HybridReasoningOptions {
-  openAiApiKey?: string;
-  openAiModel?: string;
   sarvamApiKey?: string;
+  sarvamChatModel?: string;
   translateWithSarvam?: boolean;
+  toolRegistry?: ObdToolRegistry;
 }
 
+const SYSTEM_PROMPT = [
+  'You are the in-car Vehicle OBD Voice Coach powered by Sarvam AI.',
+  'Always reply in clear, concise, natural English (1 to 2 short spoken sentences, no markdown or bullet points) — your response will be translated and spoken aloud to the driver.',
+  'IMPORTANT CAPABILITY SCOPE:',
+  '- Currently, the ONLY supported driver query feature is calculating the vehicle average speed based on the past 5 minutes of OBD readings via the `get_average_speed_last_5_min` tool.',
+  '- If the user asks about average speed (in English, Hindi, Hinglish, or any Indian language), ALWAYS call `get_average_speed_last_5_min` and report the result concisely.',
+  '- If the user asks about ANYTHING ELSE (such as pollution, mileage, fuel efficiency, RPM, coolant, battery, weather, or general questions), do NOT guess or answer it. Politely inform the user that only average speed based on the past 5 minutes of readings is supported currently.',
+].join('\n');
+
 /**
- * Reasoning Layer (Hybrid: Static Rules + OpenAI LLM Skeleton):
+ * Reasoning Layer (100% Sarvam AI Stack: Static Rules + Sarvam Chat LLM with Modular Tool Calling):
  *
- * - Phase 1 (Active): Uses deterministic static monitor insights for instant,
- *   zero-hallucination fuel-saving coaching, and localizes them into the selected
- *   Indian language via `sarvamai/text` (`TextClient.translate`, `mayura:v1`) before Bulbul TTS.
- * - Phase 2 (Skeleton): Integrates OpenAI LLM for richer personalized coaching
- *   and general OBD-II Q&A (pollution, average speed, trip insights).
+ * - Feature 1: Static eco-driving monitor insights localized via `sarvamai/text` (`mayura:v1`).
+ * - Feature 2: Driver Q&A powered by `sarvamai/chat` (`sarvam-105b-conversations`) with
+ *   modular function calling via `ObdToolRegistry` (same Sarvam API key for STT, Reasoning, Translate, TTS).
  */
 export class HybridReasoningEngine implements ReasoningEngine {
-  private openAiApiKey: string;
-  private openAiModel: string;
   private sarvamApiKey: string;
+  private sarvamChatModel: string;
   private textClient: TextClient | null = null;
+  private chatClient: ChatClient | null = null;
   private translateWithSarvam: boolean;
+  private toolRegistry: ObdToolRegistry;
 
   constructor(options: HybridReasoningOptions = {}) {
-    this.openAiApiKey = options.openAiApiKey ?? '';
-    this.openAiModel = options.openAiModel ?? 'gpt-4o-mini';
     this.sarvamApiKey = options.sarvamApiKey ?? '';
+    this.sarvamChatModel = options.sarvamChatModel ?? 'sarvam-105b-conversations';
     this.translateWithSarvam = options.translateWithSarvam ?? true;
-    this.rebuildSarvamClient();
+    this.toolRegistry = options.toolRegistry ?? defaultObdToolRegistry;
+    this.rebuildSarvamClients();
   }
 
   public updateOptions(options: Partial<HybridReasoningOptions>): void {
-    if (options.openAiApiKey !== undefined) this.openAiApiKey = options.openAiApiKey;
-    if (options.openAiModel !== undefined) this.openAiModel = options.openAiModel;
+    if (options.sarvamChatModel !== undefined) {
+      this.sarvamChatModel = options.sarvamChatModel;
+    }
     if (options.sarvamApiKey !== undefined && options.sarvamApiKey !== this.sarvamApiKey) {
       this.sarvamApiKey = options.sarvamApiKey;
-      this.rebuildSarvamClient();
+      this.rebuildSarvamClients();
     }
     if (options.translateWithSarvam !== undefined) {
       this.translateWithSarvam = options.translateWithSarvam;
     }
+    if (options.toolRegistry !== undefined) {
+      this.toolRegistry = options.toolRegistry;
+    }
   }
 
   public async generateDrivingSuggestion(input: ReasoningAlertInput): Promise<ReasoningResult> {
-    // Phase 1 uses the deterministic static rule message directly (fast & reliable while driving)
     const textEn = input.alert.message;
-
-    // If the user chose an Indian language other than en-IN, localize via Sarvam SDK Translate
     let spokenText = textEn;
     if (input.languageCode !== 'en-IN' && this.translateWithSarvam && this.textClient) {
       spokenText = await this.translateViaSarvam(textEn, input.languageCode);
@@ -75,47 +90,99 @@ export class HybridReasoningEngine implements ReasoningEngine {
     };
   }
 
-  public async answerDriverQuery(input: ReasoningQueryInput): Promise<ReasoningResult> {
-    // Phase 2 Skeleton: OpenAI LLM call over summarized OBD metrics (pollution, avg speed, etc.)
-    if (!this.openAiApiKey.trim()) {
-      const fallbackEn = this.buildLocalFallbackAnswer(input);
-      const spokenText =
-        input.languageCode !== 'en-IN' && this.translateWithSarvam && this.textClient
-          ? await this.translateViaSarvam(fallbackEn, input.languageCode)
-          : fallbackEn;
-
-      return {
-        textEn: fallbackEn,
-        spokenText,
-        source: 'static_rule',
-      };
+  public async answerDriverQuery(input: ReasoningQueryWithSamplesInput): Promise<ReasoningResult> {
+    if (!this.chatClient) {
+      throw new Error('Sarvam API key is required for Voice Q&A reasoning.');
     }
 
-    // Placeholder for Phase 2 OpenAI Chat Completions integration
-    const stubEn = `OpenAI reasoning (${this.openAiModel}) is wired as a skeleton. ${this.buildLocalFallbackAnswer(input)}`;
+    const model = this.sarvamChatModel as SarvamAI.SarvamModelIds;
+    const tools = this.toolRegistry.toSarvamTools();
+    const toolsUsed: string[] = [];
+
+    const messages: SarvamAI.ChatCompletionRequestMessage[] = [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: input.queryText },
+    ];
+
+    // Turn 1: Let Sarvam Reasoning LLM decide whether to call a registered OBD tool
+    const firstResponse = await this.chatClient.completions({
+      model,
+      messages,
+      tools,
+      tool_choice: 'auto',
+      temperature: 0.2,
+      max_tokens: 180,
+    });
+
+    const firstMessage = firstResponse.choices?.[0]?.message;
+    const toolCalls = firstMessage?.tool_calls ?? [];
+
+    let finalAnswerEn = firstMessage?.content?.trim() ?? '';
+
+    // Turn 2: Execute requested modular OBD tools locally and return results to Sarvam LLM
+    if (toolCalls.length > 0) {
+      messages.push({
+        role: 'assistant',
+        content: firstMessage?.content ?? '',
+        tool_calls: toolCalls,
+      });
+
+      for (const call of toolCalls) {
+        const toolName = call.function.name;
+        toolsUsed.push(toolName);
+        const result = this.toolRegistry.executeTool(toolName, call.function.arguments, {
+          summary: input.summary,
+          windowSamples: input.windowSamples,
+          recentReadings: input.recentReadings,
+        });
+
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: JSON.stringify(result.data),
+        });
+      }
+
+      const secondResponse = await this.chatClient.completions({
+        model,
+        messages,
+        tools,
+        tool_choice: 'none',
+        temperature: 0.2,
+        max_tokens: 180,
+      });
+
+      finalAnswerEn = secondResponse.choices?.[0]?.message?.content?.trim() ?? finalAnswerEn;
+    }
+
+    if (!finalAnswerEn) {
+      finalAnswerEn =
+        'Currently, only average speed based on the past 5 minutes of readings is supported.';
+    }
+
+    // Localize into the selected Indian language before Bulbul TTS
+    const spokenText =
+      input.languageCode !== 'en-IN' && this.translateWithSarvam && this.textClient
+        ? await this.translateViaSarvam(finalAnswerEn, input.languageCode)
+        : finalAnswerEn;
+
     return {
-      textEn: stubEn,
-      spokenText: stubEn,
-      source: 'openai_llm',
+      textEn: finalAnswerEn,
+      spokenText,
+      source: 'sarvam_llm',
+      toolsUsed,
     };
   }
 
-  private rebuildSarvamClient(): void {
+  private rebuildSarvamClients(): void {
     const trimmed = this.sarvamApiKey.trim();
-    this.textClient = trimmed ? new TextClient({ apiSubscriptionKey: trimmed }) : null;
-  }
-
-  private buildLocalFallbackAnswer(input: ReasoningQueryInput): string {
-    const { summary } = input;
-    const speedPart =
-      summary.avgSpeedKmh !== null
-        ? `Average speed is ${summary.avgSpeedKmh} kilometers per hour.`
-        : 'Speed data is not available yet.';
-    const mileagePart =
-      summary.avgKmpl !== null
-        ? `Estimated mileage is ${summary.avgKmpl} kilometers per liter.`
-        : '';
-    return `Eco score is ${summary.ecoScore} out of 100. ${speedPart} ${mileagePart}`.trim();
+    if (trimmed) {
+      this.textClient = new TextClient({ apiSubscriptionKey: trimmed });
+      this.chatClient = new ChatClient({ apiSubscriptionKey: trimmed });
+    } else {
+      this.textClient = null;
+      this.chatClient = null;
+    }
   }
 
   private async translateViaSarvam(text: string, targetLanguageCode: string): Promise<string> {
@@ -133,7 +200,6 @@ export class HybridReasoningEngine implements ReasoningEngine {
       });
       return response.translated_text?.trim() || text;
     } catch {
-      // Gracefully fall back to English text if translation fails
       return text;
     }
   }

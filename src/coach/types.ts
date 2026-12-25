@@ -197,7 +197,7 @@ export interface MonitorAlert {
 
 export interface CoachSuggestion {
   id: string;
-  source: 'static_rule' | 'openai_llm' | 'driver_query';
+  source: 'static_rule' | 'sarvam_llm' | 'driver_query';
   ruleId?: MonitorRuleId;
   priority: AlertPriority;
   title: string;
@@ -261,17 +261,28 @@ export interface ReasoningQueryInput {
 export interface ReasoningResult {
   textEn: string;
   spokenText: string;
-  source: 'static_rule' | 'openai_llm';
+  source: 'static_rule' | 'sarvam_llm';
+  toolsUsed?: string[];
+}
+
+export interface VoiceQueryTurn {
+  id: string;
+  transcript: string;
+  answerEn: string;
+  spokenAnswer: string;
+  languageCode: SarvamLanguageCode;
+  toolsUsed: string[];
+  timestampMs: number;
 }
 
 export interface CoachConfig {
   enabled: boolean;
   sarvamApiKey: string;
-  openAiApiKey: string;
+  sarvamChatModel: string;
   languageCode: SarvamLanguageCode;
   speaker: string;
   ttsModel: string;
-  /** How often (seconds) to evaluate past 5 min readings and speak an automatic audio tip */
+  /** How often (seconds) to evaluate past 5 min readings locally */
   tipFrequencySec: number;
   /** Lookback window (seconds) of OBD readings analyzed on each evaluation (default 300s = 5 min) */
   analysisWindowSec: number;
@@ -289,10 +300,12 @@ export interface CoachStateSnapshot {
   enabled: boolean;
   isSpeaking: boolean;
   isProcessing: boolean;
+  isListening: boolean;
   queueLength: number;
   tripSummary: TripTelemetrySummary;
   monitorRules: MonitorRuleConfig[];
   recentAnnouncements: ScheduledAnnouncement[];
+  lastVoiceQuery: VoiceQueryTurn | null;
   lastError: string | null;
   lastSpokenAtMs: number | null;
 }
@@ -300,11 +313,11 @@ export interface CoachStateSnapshot {
 export const DEFAULT_COACH_CONFIG: CoachConfig = {
   enabled: false,
   sarvamApiKey: process.env.EXPO_PUBLIC_SARVAM_API_KEY ?? '',
-  openAiApiKey: process.env.EXPO_PUBLIC_OPENAI_API_KEY ?? '',
+  sarvamChatModel: 'sarvam-105b-conversations',
   languageCode: 'en-IN',
   speaker: 'shubh',
   ttsModel: 'bulbul:v3',
-  tipFrequencySec: 60, // Run rules & speak every 1 minute
+  tipFrequencySec: 60, // Run rules locally every 1 minute
   analysisWindowSec: 300, // Analyze past 5 minutes of readings
   minAnnouncementGapSec: 20,
   perRuleCooldownSec: 60,

@@ -12,6 +12,7 @@
       "infoPlist": {
         "NSBluetoothAlwaysUsageDescription": "Vehicle OBD uses Bluetooth to connect to your Vgate iCar Pro OBD-II adapter and read vehicle diagnostics.",
         "NSBluetoothPeripheralUsageDescription": "Vehicle OBD uses Bluetooth to communicate with your OBD-II adapter.",
+        "NSMicrophoneUsageDescription": "Vehicle OBD uses the microphone so you can hold to ask voice questions about your vehicle telemetry using Sarvam AI.",
         "UIBackgroundModes": [
           "bluetooth-central",
           "location",

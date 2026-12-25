@@ -1,6 +1,14 @@
-import React from 'react';
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from 'expo-audio';
+import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -56,8 +64,96 @@ export function CoachScreen({
   onOpenMonitorRules,
   onOpenSettingsForKey,
 }: CoachScreenProps) {
-  const { tripSummary, isSpeaking, isProcessing, recentAnnouncements, lastError, monitorRules } =
-    snapshot;
+  const {
+    tripSummary,
+    isSpeaking,
+    isProcessing,
+    isListening,
+    recentAnnouncements,
+    lastVoiceQuery,
+    lastError,
+    monitorRules,
+  } = snapshot;
+
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const [isHoldingMic, setIsHoldingMic] = useState(false);
+  const pressStartedAtRef = useRef<number>(0);
+  const isRecordingActiveRef = useRef<boolean>(false);
+
+  const handleHoldStart = async () => {
+    if (!hasSarvamKey) {
+      onOpenSettingsForKey();
+      return;
+    }
+    if (isProcessing || isRecordingActiveRef.current) {
+      return;
+    }
+
+    try {
+      const perm = await requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert(
+          'Microphone permission needed',
+          'Allow microphone access to ask voice questions with Sarvam Saaras.'
+        );
+        return;
+      }
+
+      coachOrchestrator.setListeningState(true);
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+      pressStartedAtRef.current = Date.now();
+      isRecordingActiveRef.current = true;
+      setIsHoldingMic(true);
+    } catch (err) {
+      coachOrchestrator.setListeningState(false);
+      isRecordingActiveRef.current = false;
+      setIsHoldingMic(false);
+      Alert.alert(
+        'Recording error',
+        err instanceof Error ? err.message : 'Could not start microphone recording.'
+      );
+    }
+  };
+
+  const handleHoldEnd = async () => {
+    if (!isRecordingActiveRef.current) {
+      return;
+    }
+
+    isRecordingActiveRef.current = false;
+    setIsHoldingMic(false);
+    const heldMs = Date.now() - pressStartedAtRef.current;
+
+    try {
+      await audioRecorder.stop();
+      // Reset iOS audio session to speaker/Bluetooth playback before Bulbul TTS speaks
+      await setAudioModeAsync({
+        allowsRecording: false,
+        playsInSilentMode: true,
+        interruptionMode: 'duckOthers',
+      });
+
+      const recordedUri = audioRecorder.uri;
+      if (heldMs < 350 || !recordedUri) {
+        coachOrchestrator.setListeningState(false);
+        return;
+      }
+
+      await coachOrchestrator.handleDriverVoiceQuery(recordedUri);
+    } catch (err) {
+      coachOrchestrator.setListeningState(false);
+      Alert.alert(
+        'Voice query failed',
+        err instanceof Error ? err.message : 'Could not process voice recording.'
+      );
+    }
+  };
 
   const activeRulesCount = monitorRules.filter((r) => r.enabled).length;
   const idleMinutes = Math.round((tripSummary.totalIdleSeconds / 60) * 10) / 10;
@@ -117,17 +213,63 @@ export function CoachScreen({
         </View>
       </View>
 
-      {/* Hold to Ask Card (Feature 2 Skeleton) */}
-      <View style={styles.askCard}>
-        <View style={styles.micCircle}>
-          <Text style={styles.micGlyph}>🎙</Text>
+      {/* Hold to Ask Card (Feature 2: Sarvam Saaras STT + Sarvam Reasoning LLM + Average Speed Tool) */}
+      <Pressable
+        onPressIn={handleHoldStart}
+        onPressOut={handleHoldEnd}
+        disabled={isProcessing}
+        style={({ pressed }) => [
+          styles.askCard,
+          (isHoldingMic || isListening || pressed) && styles.askCardListening,
+          isProcessing && styles.askCardBusy,
+        ]}
+      >
+        <View style={[styles.micCircle, (isHoldingMic || isListening) && styles.micCircleActive]}>
+          {isProcessing ? (
+            <ActivityIndicator size="small" color={COLORS.white} />
+          ) : (
+            <Text style={styles.micGlyph}>🎙</Text>
+          )}
         </View>
         <View style={styles.flex1}>
-          <Text style={styles.askTitle}>Hold to ask</Text>
-          <Text style={styles.askPrompt}>“How is my mileage today?”</Text>
-          <Text style={styles.askSoon}>Coming soon · Sarvam Saaras STT + OpenAI</Text>
+          <Text style={styles.askTitle}>
+            {isHoldingMic || isListening
+              ? 'Listening… release to ask'
+              : isProcessing
+                ? 'Thinking with Sarvam AI…'
+                : 'Hold to ask'}
+          </Text>
+          <Text style={styles.askPrompt}>
+            {hasSarvamKey
+              ? '“What is my average speed?”'
+              : 'Tap to add your Sarvam API key in Settings'}
+          </Text>
+          <Text style={styles.askSoon}>
+            Saaras STT + Sarvam LLM · Supports avg speed (past 5 min)
+          </Text>
         </View>
-      </View>
+      </Pressable>
+
+      {/* Latest Voice Q&A Turn Result */}
+      {lastVoiceQuery ? (
+        <View style={styles.qaResultCard}>
+          <View style={styles.qaHeaderRow}>
+            <Text style={styles.qaHeaderLabel}>Last voice Q&A</Text>
+            <View style={styles.qaToolBadge}>
+              <Text style={styles.qaToolBadgeText}>
+                {lastVoiceQuery.toolsUsed.length > 0
+                  ? `Tool: ${lastVoiceQuery.toolsUsed[0]}`
+                  : 'Scope guard'}
+              </Text>
+            </View>
+          </View>
+          <Text style={styles.qaTranscript}>“{lastVoiceQuery.transcript}”</Text>
+          <Text style={styles.qaAnswer}>{lastVoiceQuery.spokenAnswer}</Text>
+          {lastVoiceQuery.spokenAnswer !== lastVoiceQuery.answerEn ? (
+            <Text style={styles.tipEnHint}>EN: {lastVoiceQuery.answerEn}</Text>
+          ) : null}
+        </View>
+      ) : null}
 
       {lastError ? (
         <View style={styles.errorBanner}>
@@ -403,6 +545,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 16,
   },
+  askCardListening: {
+    backgroundColor: COLORS.brand,
+  },
+  askCardBusy: {
+    opacity: 0.85,
+  },
   micCircle: {
     width: 68,
     height: 68,
@@ -410,6 +558,53 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.ink,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  micCircleActive: {
+    backgroundColor: COLORS.coachPlum,
+    borderWidth: 3,
+    borderColor: COLORS.white,
+  },
+  qaResultCard: {
+    borderRadius: RADII.card,
+    backgroundColor: COLORS.white,
+    padding: 16,
+    gap: 6,
+  },
+  qaHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  qaHeaderLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.subtext,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  qaToolBadge: {
+    backgroundColor: COLORS.metricBattery,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: RADII.pill,
+  },
+  qaToolBadgeText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.ink,
+  },
+  qaTranscript: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.subtext,
+    fontStyle: 'italic',
+  },
+  qaAnswer: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.ink,
+    lineHeight: 21,
   },
   micGlyph: {
     fontSize: 26,

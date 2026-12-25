@@ -28,6 +28,7 @@ import { MonitorRulesScreen } from './src/screens/MonitorRulesScreen';
 import { ReadingDetailScreen } from './src/screens/ReadingDetailScreen';
 import { ReadingsScreen } from './src/screens/ReadingsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { loadCoachSettings, saveCoachSettings } from './src/storage/coachSettingsStorage';
 import {
   appendReading,
   clearAllReadings,
@@ -119,9 +120,42 @@ export default function App() {
     beepEnabledRef.current = beepEnabled;
   }, [beepEnabled]);
 
-  // Startup: subscribe to coach, load persisted readings, start foreground GPS
+  // Keep coachOrchestrator always in sync with React state (prevents Fast Refresh desync)
+  useEffect(() => {
+    coachOrchestrator.updateConfig({
+      sarvamApiKey: sarvamApiKey.trim(),
+      languageCode: coachLanguage,
+      speaker: coachSpeaker,
+      tipFrequencySec,
+    });
+  }, [sarvamApiKey, coachLanguage, coachSpeaker, tipFrequencySec]);
+
+  // Startup: subscribe to coach, load persisted settings & readings, start foreground GPS
   useEffect(() => {
     const unsubscribeCoach = coachOrchestrator.subscribe(setCoachSnapshot);
+
+    loadCoachSettings()
+      .then((saved) => {
+        if (saved.sarvamApiKey) {
+          setSarvamApiKey(saved.sarvamApiKey);
+        }
+        if (saved.languageCode) {
+          setCoachLanguage(saved.languageCode);
+        }
+        if (saved.speaker) {
+          setCoachSpeaker(saved.speaker);
+        }
+        if (saved.tipFrequencySec) {
+          setTipFrequencySec(saved.tipFrequencySec);
+        }
+        coachOrchestrator.updateConfig({
+          sarvamApiKey: (saved.sarvamApiKey ?? initialCoachCfg.sarvamApiKey).trim(),
+          languageCode: saved.languageCode ?? initialCoachCfg.languageCode,
+          speaker: saved.speaker ?? initialCoachCfg.speaker,
+          tipFrequencySec: saved.tipFrequencySec ?? initialCoachCfg.tipFrequencySec,
+        });
+      })
+      .catch(() => {});
 
     getStorageOverview(RECENT_READINGS_LIMIT)
       .then(({ stats, recentReadings: recent }) => {
@@ -437,12 +471,15 @@ export default function App() {
   // Sarvam Coach handlers
   const handleChangeSarvamKey = useCallback((key: string) => {
     setSarvamApiKey(key);
-    coachOrchestrator.updateConfig({ sarvamApiKey: key.trim() });
+    const trimmed = key.trim();
+    coachOrchestrator.updateConfig({ sarvamApiKey: trimmed });
+    saveCoachSettings({ sarvamApiKey: trimmed }).catch(() => {});
   }, []);
 
   const handleSelectLanguage = useCallback((code: SarvamLanguageCode) => {
     setCoachLanguage(code);
     coachOrchestrator.updateConfig({ languageCode: code });
+    saveCoachSettings({ languageCode: code }).catch(() => {});
   }, []);
 
   const handleCycleLanguage = useCallback(() => {
@@ -456,6 +493,7 @@ export default function App() {
     const next = BULBUL_SPEAKERS[(idx + 1) % BULBUL_SPEAKERS.length];
     setCoachSpeaker(next);
     coachOrchestrator.updateConfig({ speaker: next });
+    saveCoachSettings({ speaker: next }).catch(() => {});
   }, [coachSpeaker]);
 
   const handleToggleVoiceCoach = useCallback(
@@ -474,6 +512,7 @@ export default function App() {
   const handleSelectTipFrequency = useCallback((sec: number) => {
     setTipFrequencySec(sec);
     coachOrchestrator.updateConfig({ tipFrequencySec: sec });
+    saveCoachSettings({ tipFrequencySec: sec }).catch(() => {});
   }, []);
 
   const handleCycleTipFrequency = useCallback(() => {

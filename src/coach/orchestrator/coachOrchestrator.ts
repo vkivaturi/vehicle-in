@@ -14,24 +14,25 @@ import {
   MonitorAlert,
   MonitorRuleConfig,
   ScheduledAnnouncement,
+  VoiceQueryTurn,
 } from '../types';
 
 export type CoachStateListener = (snapshot: CoachStateSnapshot) => void;
 
 /**
- * Orchestrator Layer:
- * Connects all 6 layers of the Voice Eco-Driving Coach & Diagnostic Assistant:
+ * Orchestrator Layer (100% Sarvam AI Stack):
  *
  *   [Feature 1 — 5-Minute Window Fuel-Saving Coach (Manual Audio Playback)]
  *   - Continuously records incoming ObdReadingDump into a 5-minute sliding window.
  *   - Every `tipFrequencySec` (default: 60s = 1 minute), evaluates all enabled
- *     Monitor Rules locally over the past 5 minutes (ZERO cloud API cost) and
- *     surfaces the top actionable insight in the UI.
- *   - Sarvam Translate + Sarvam Bulbul TTS are ONLY called when the user
- *     explicitly taps "Play tip", a tip's Play button, or "Test voice".
+ *     Monitor Rules locally over the past 5 minutes (ZERO cloud API cost).
+ *   - Sarvam Translate + Sarvam Bulbul TTS are ONLY called on explicit button tap.
  *
- *   [Feature 2 — Driver Voice Q&A (Skeleton)]
- *   Driver Audio / Text Query -> SarvamSttService -> HybridReasoningEngine -> SarvamTtsService
+ *   [Feature 2 — Hold-to-Ask Driver Voice Q&A (Sarvam Saaras STT + Sarvam Chat LLM + Modular Tools + Bulbul TTS)]
+ *   Driver Voice Audio (.m4a)
+ *     -> SarvamSttService (`saaras:v4`)
+ *     -> HybridReasoningEngine (`sarvam-105b-conversations` + ObdToolRegistry)
+ *     -> Sarvam Translate (`mayura:v1`) -> SarvamTtsService (`bulbul:v3`)
  */
 export class CoachOrchestrator {
   private config: CoachConfig;
@@ -44,7 +45,9 @@ export class CoachOrchestrator {
 
   private recentReadings: ObdReadingDump[] = [];
   private localInsights: ScheduledAnnouncement[] = [];
+  private lastVoiceQuery: VoiceQueryTurn | null = null;
   private isProcessing = false;
+  private isListening = false;
   private lastError: string | null = null;
   private listeners = new Set<CoachStateListener>();
 
@@ -53,8 +56,8 @@ export class CoachOrchestrator {
     this.tracker = new TripTelemetryTracker(this.config.analysisWindowSec);
     this.monitor = new StaticRulesMonitor();
     this.reasoning = new HybridReasoningEngine({
-      openAiApiKey: this.config.openAiApiKey,
       sarvamApiKey: this.config.sarvamApiKey,
+      sarvamChatModel: this.config.sarvamChatModel,
       translateWithSarvam: this.config.translateAlertsWithSarvam,
     });
     this.tts = new SarvamTtsService(this.config.sarvamApiKey);
@@ -106,8 +109,8 @@ export class CoachOrchestrator {
     this.stt.updateApiKey(this.config.sarvamApiKey);
     if (this.reasoning instanceof HybridReasoningEngine) {
       this.reasoning.updateOptions({
-        openAiApiKey: this.config.openAiApiKey,
         sarvamApiKey: this.config.sarvamApiKey,
+        sarvamChatModel: this.config.sarvamChatModel,
         translateWithSarvam: this.config.translateAlertsWithSarvam,
       });
     }
@@ -125,6 +128,15 @@ export class CoachOrchestrator {
       this.tts.stop();
     }
 
+    this.emitState();
+  }
+
+  public setListeningState(listening: boolean): void {
+    if (listening) {
+      this.tts.stop();
+      this.lastError = null;
+    }
+    this.isListening = listening;
     this.emitState();
   }
 
@@ -165,7 +177,6 @@ export class CoachOrchestrator {
 
   /**
    * Local-only scheduled evaluation over the past 5 minutes of OBD readings.
-   * Adds the top insight to `localInsights` (status: 'ready') without making any cloud TTS calls.
    */
   public evaluatePastWindowLocally(): MonitorAlert | null {
     const now = Date.now();
@@ -204,8 +215,7 @@ export class CoachOrchestrator {
   }
 
   /**
-   * Manual button action: Evaluates the past 5 minutes of readings (or speaks a helpful
-   * status if no readings yet), translates via Sarvam, and plays via Sarvam Bulbul TTS.
+   * Manual button action: Evaluates the past 5 minutes of readings and speaks via Sarvam Bulbul TTS.
    */
   public async playLatestTip(): Promise<void> {
     const now = Date.now();
@@ -235,7 +245,7 @@ export class CoachOrchestrator {
   public async speakTestAnnouncement(customText?: string): Promise<void> {
     const testText =
       customText?.trim() ||
-      'Sarvam Voice Coach is ready. Tap Play tip whenever you want a fuel saving update based on your past five minutes of driving.';
+      'Sarvam Voice Coach is ready. Tap Play tip for fuel saving updates, or hold to ask about your average speed.';
 
     const testAlert: MonitorAlert = {
       id: `test-${Date.now()}`,
@@ -251,34 +261,39 @@ export class CoachOrchestrator {
   }
 
   /**
-   * Feature 2 Skeleton Entrypoint (Voice Query):
+   * Feature 2 Entrypoint (Hold-to-Ask Voice Query):
+   * Transcribes recorded audio via Sarvam Saaras (`saaras:v4`), routes to Sarvam Reasoning LLM
+   * with modular OBD tools, and speaks the answer via Sarvam Bulbul TTS.
    */
   public async handleDriverVoiceQuery(audioFileUri: string): Promise<void> {
+    this.isListening = false;
     this.isProcessing = true;
     this.lastError = null;
     this.emitState();
 
     try {
+      this.stt.updateApiKey(this.config.sarvamApiKey);
       const sttResult = await this.stt.transcribe({
         audioFileUri,
-        languageCode: this.config.languageCode,
+        languageCode: 'unknown', // Auto-detect any Indian language or English
         mode: 'codemix',
       });
+
       if (!sttResult.transcript) {
-        throw new Error('Could not understand voice query. Please try again.');
+        throw new Error('Could not hear a question. Hold the button and speak clearly.');
       }
+
       await this.handleDriverTextQuery(sttResult.transcript);
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : 'Voice query failed';
-      this.emitState();
-    } finally {
       this.isProcessing = false;
       this.emitState();
     }
   }
 
   /**
-   * Feature 2 Skeleton Entrypoint (Text Query):
+   * Feature 2 Entrypoint (Text Query):
+   * Routes a driver question through Sarvam Chat LLM + modular OBD tools and speaks the answer.
    */
   public async handleDriverTextQuery(queryText: string): Promise<void> {
     this.isProcessing = true;
@@ -286,19 +301,35 @@ export class CoachOrchestrator {
     this.emitState();
 
     try {
+      const now = Date.now();
       const rules = this.monitor.getRules();
+      const windowSamples = this.tracker.getWindowSamples(now);
+      const summary = this.tracker.getSummary(rules, now);
+
       const reasoningResult = await this.reasoning.answerDriverQuery({
         queryText,
-        summary: this.tracker.getSummary(rules),
+        summary,
+        windowSamples,
         recentReadings: this.recentReadings,
         languageCode: this.config.languageCode,
       });
 
+      const turnId = `query-${Date.now()}`;
+      this.lastVoiceQuery = {
+        id: turnId,
+        transcript: queryText,
+        answerEn: reasoningResult.textEn,
+        spokenAnswer: reasoningResult.spokenText,
+        languageCode: this.config.languageCode,
+        toolsUsed: reasoningResult.toolsUsed ?? [],
+        timestampMs: Date.now(),
+      };
+
       const suggestion: CoachSuggestion = {
-        id: `query-${Date.now()}`,
+        id: turnId,
         source: 'driver_query',
         priority: 'high',
-        title: `Answer: ${queryText.slice(0, 36)}`,
+        title: `Q&A: ${queryText.slice(0, 32)}${queryText.length > 32 ? '…' : ''}`,
         textEn: reasoningResult.textEn,
         spokenText: reasoningResult.spokenText,
         languageCode: this.config.languageCode,
@@ -324,6 +355,7 @@ export class CoachOrchestrator {
   public resetSession(): void {
     this.recentReadings = [];
     this.localInsights = [];
+    this.lastVoiceQuery = null;
     this.tracker.reset();
     this.scheduler.reset();
     this.tts.stop();
@@ -337,7 +369,6 @@ export class CoachOrchestrator {
   public getSnapshot(): CoachStateSnapshot {
     const sched = this.scheduler.getState();
     const rules = this.monitor.getRules();
-    // Merge spoken history + local ready insights sorted newest first
     const combined = [...sched.recentAnnouncements, ...this.localInsights]
       .sort((a, b) => b.enqueuedAtMs - a.enqueuedAtMs)
       .slice(0, 15);
@@ -346,10 +377,12 @@ export class CoachOrchestrator {
       enabled: this.config.enabled,
       isSpeaking: sched.isSpeaking,
       isProcessing: this.isProcessing,
+      isListening: this.isListening,
       queueLength: sched.queueLength,
       tripSummary: this.tracker.getSummary(rules),
       monitorRules: rules,
       recentAnnouncements: combined,
+      lastVoiceQuery: this.lastVoiceQuery,
       lastError: this.lastError,
       lastSpokenAtMs: sched.lastSpokenAtMs,
     };

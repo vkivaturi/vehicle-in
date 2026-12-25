@@ -12,8 +12,8 @@
 | **Audio (Beep, TTS, STT)** | `expo-audio` (`~58.0.12`) — `createAudioPlayer`, `setAudioModeAsync` (silent mode + background audio) |
 | **Storage & Sharing** | `expo-file-system` (`~58.0.18` modern `File`/`Paths` API), `expo-sharing`, `buffer` |
 | **Location & Background** | `expo-location`, `expo-task-manager` (`BACKGROUND_LOCATION_TASK`), iOS `UIBackgroundModes: ["bluetooth-central", "location", "audio"]` |
-| **AI Voice & Localization** | Official `sarvamai` TypeScript SDK (`SarvamAIClient` — `bulbul:v3` TTS, `mayura:v1` Translate, `saaras:v4` STT skeleton) |
-| **Reasoning** | Local deterministic static rules + OpenAI LLM integration skeleton |
+| **AI Voice, Reasoning & Localization** | Official `sarvamai` TypeScript SDK (`sarvamai/chat` `sarvam-105b-conversations`, `sarvamai/speechToText` `saaras:v4`, `sarvamai/text` `mayura:v1`, `sarvamai/textToSpeech` `bulbul:v3`) — single Sarvam API key |
+| **Reasoning & Tools** | Local deterministic static monitor rules + Sarvam LLM tool-calling over modular `ObdToolRegistry` (`src/coach/tools/`) |
 
 ---
 
@@ -48,16 +48,20 @@ vehicle-in/
         ├── index.ts                          # Barrel exports
         ├── types.ts                          # Shared contracts across all 6 layers + SUPPORTED_LANGUAGES + DEFAULT_COACH_CONFIG
         ├── monitors/
-        │   ├── telemetryMetrics.ts           # Instantaneous fuel math (MAF -> L/hr, km/L, ₹/km) & rolling TripTelemetryTracker
-        │   └── staticRulesMonitor.ts         # Deterministic eco-driving & vehicle-health monitor rules + periodic summary builder
+        │   ├── telemetryMetrics.ts           # Rolling 5-min sliding window (MAF -> L/hr, km/L, ₹/km) & TripTelemetryTracker
+        │   └── staticRulesMonitor.ts         # User-configurable static eco-driving rules + 5-min window evaluator
+        ├── tools/
+        │   ├── obdToolTypes.ts               # Modular ObdToolDefinition & ObdToolContext contracts
+        │   ├── averageSpeedTool.ts           # Tool #1: get_average_speed_last_5_min (PID 0D over past 5 min)
+        │   └── obdToolRegistry.ts            # Central ObdToolRegistry exporting Sarvam tool schemas & dispatcher
         ├── reasoning/
-        │   └── reasoningEngine.ts            # HybridReasoningEngine (static rules + Sarvam Translate active; OpenAI LLM skeleton)
+        │   └── reasoningEngine.ts            # HybridReasoningEngine (static rules + Sarvam Chat LLM tool-calling + Mayura Translate)
         ├── scheduler/
-        │   └── announcementScheduler.ts      # Priority queue, per-rule cooldowns, global spacing, serialized playback, periodic timer
+        │   └── announcementScheduler.ts      # Priority queue, per-rule cooldowns, global spacing, serialized playback, periodic local timer
         ├── tts/
-        │   └── sarvamTtsService.ts           # Official `sarvamai` SDK (`textToSpeech.convert`) + cached WAV playback via `expo-audio`
+        │   └── sarvamTtsService.ts           # Official `sarvamai/textToSpeech` (`bulbul:v3`) + cached WAV playback via `expo-audio`
         ├── stt/
-        │   └── sarvamSttService.ts           # Official `sarvamai` SDK (`speechToText.transcribe`) skeleton (Feature 2)
+        │   └── sarvamSttService.ts           # Official `sarvamai/speechToText` (`saaras:v4`) for Hold-to-Ask voice queries
         └── orchestrator/
             └── coachOrchestrator.ts          # Central CoachOrchestrator singleton wiring all 6 layers
 ```
@@ -80,16 +84,17 @@ flowchart TD
     H --> I["iOS / Android Speaker or Car Bluetooth Audio"]
 ```
 
-### 3.2 Feature 2 — Conversational Driver OBD Q&A (Skeleton Ready)
+### 3.2 Feature 2 — Hold-to-Ask Driver Voice Q&A (Implemented with Modular Tools)
 
 ```mermaid
 flowchart LR
-    U["Driver Voice Query\n(Hindi / Tamil / English / etc.)"] --> STT["SarvamSttService\n(Saaras v3 STT)"]
-    STT -->|Transcript| ORC["CoachOrchestrator\nhandleDriverVoiceQuery / handleDriverTextQuery"]
-    ORC --> RSN["HybridReasoningEngine\nanswerDriverQuery (OpenAI LLM + TripTelemetrySummary)"]
-    RSN -->|Localized Answer| SCH["AnnouncementScheduler\n(High Priority)"]
-    SCH --> TTS["SarvamTtsService\n(Bulbul v3 TTS)"]
-    TTS --> SPK["Spoken Answer to Driver"]
+    U["Hold-to-Ask Mic Recording\n(expo-audio useAudioRecorder)"] --> STT["SarvamSttService\n(sarvamai/speechToText · saaras:v4)"]
+    STT -->|Transcript| ORC["CoachOrchestrator\nhandleDriverVoiceQuery()"]
+    ORC --> RSN["HybridReasoningEngine\n(sarvamai/chat · sarvam-105b-conversations)"]
+    RSN -->|Tool Call| REG["ObdToolRegistry\nget_average_speed_last_5_min()"]
+    REG -->|5-min Speed JSON| RSN
+    RSN -->|Mayura Translate| TTS["SarvamTtsService\n(sarvamai/textToSpeech · bulbul:v3)"]
+    TTS --> SPK["Spoken Answer over Speaker / Car Bluetooth"]
 ```
 
 ---
@@ -139,13 +144,14 @@ flowchart LR
     * `rich_fuel_trim` (`low`): LTFT ≥ 10% or STFT ≥ 12%
   * `buildPeriodicSummaryAlert(summary)`: Generates a concise periodic eco-score, average mileage, and ₹ savings summary.
 
-### Layer 2: Reasoning (`src/coach/reasoning/reasoningEngine.ts`)
-* Defines the `ReasoningEngine` interface with two methods:
-  * `generateDrivingSuggestion(input: ReasoningAlertInput)` — **Feature 1**
-  * `answerDriverQuery(input: ReasoningQueryInput)` — **Feature 2**
-* **`HybridReasoningEngine`**:
-  * **Phase 1 (Active):** Uses deterministic static monitor alerts for instant, zero-hallucination in-drive coaching. When `languageCode !== 'en-IN'` and `translateWithSarvam` is enabled, localizes the English coaching message into natural colloquial Indian-language text via `SarvamAIClient.text.translate(...)` (`model: "mayura:v1"`, `mode: "modern-colloquial"`), falling back gracefully to English on network error.
-  * **Phase 2 (Skeleton):** `answerDriverQuery(...)` accepts driver questions + `TripTelemetrySummary` + recent readings, ready to call OpenAI Chat Completions (`gpt-4o-mini` or configured model) with OBD context.
+### Layer 2: Modular Tool Registry (`src/coach/tools/`) & Reasoning (`src/coach/reasoning/reasoningEngine.ts`)
+* **`ObdToolRegistry` (`src/coach/tools/obdToolRegistry.ts`):**
+  * Holds modular `ObdToolDefinition` entries and converts them into `SarvamAI.ChatCompletionTool[]` via `toSarvamTools()`.
+  * Ships with **`get_average_speed_last_5_min`** (`src/coach/tools/averageSpeedTool.ts`), which computes average, min, and max speed (`km/h`) from `windowSamples` (PID `0D`) over the past 5 minutes.
+  * Adding new voice Q&A features (pollution/fuel trims, mileage, idling, DTCs) only requires adding a new `ObdToolDefinition` file and registering it in `ObdToolRegistry`.
+* **`HybridReasoningEngine` (`src/coach/reasoning/reasoningEngine.ts`):**
+  * **Feature 1:** Localizes deterministic static-rule insights via `sarvamai/text` (`TextClient.translate`, `mayura:v1`, `mode: "modern-colloquial"`).
+  * **Feature 2:** Uses `sarvamai/chat` (`ChatClient.completions`, `sarvam-105b-conversations`) with `tools: toolRegistry.toSarvamTools()` and `tool_choice: "auto"`. Executes requested tool calls locally, feeds results back as `role: "tool"`, enforces a strict scope guard (informing the user that only average speed over the past 5 minutes is currently supported for other queries), and localizes the spoken reply into any of the 11 supported Indian languages.
 
 ### Layer 3: Scheduler (`src/coach/scheduler/announcementScheduler.ts`)
 * **`AnnouncementScheduler`** prevents alert fatigue and overlapping audio:
@@ -192,14 +198,13 @@ flowchart LR
 ## 7. Configuration, Security & Permissions
 
 * **Environment Variables (`.env`, gitignored):**
-  * `EXPO_PUBLIC_SARVAM_API_KEY` — Sarvam AI subscription key (`api-subscription-key` header)
-  * `EXPO_PUBLIC_OPENAI_API_KEY` — OpenAI API key (used in Phase 2 Reasoning)
-  * Keys are **never** hardcoded or committed; `.env` is excluded in `.gitignore`, and `.env.example` documents the expected variables.
+  * `EXPO_PUBLIC_SARVAM_API_KEY` — Single Sarvam AI subscription key (`api-subscription-key`) powering STT (`saaras:v4`), Reasoning (`sarvam-105b-conversations`), Translation (`mayura:v1`), and TTS (`bulbul:v3`).
+  * Keys are **never** hardcoded or committed; `.env` is excluded in `.gitignore`, and `.env.example` documents the expected variable.
 * **iOS Permissions (`app.json`):**
   * Bluetooth (`NSBluetoothAlwaysUsageDescription`, `NSBluetoothPeripheralUsageDescription`)
+  * Microphone (`NSMicrophoneUsageDescription` — for Hold-to-Ask voice Q&A)
   * Location (`Always` & `WhenInUse` via `expo-location` plugin)
   * Background Modes (`bluetooth-central`, `location`, `audio`)
-  * *Phase 2 addition:* `NSMicrophoneUsageDescription` will be added to `app.json` when wiring `expo-audio` `AudioRecorder` for voice queries.
 
 ---
 

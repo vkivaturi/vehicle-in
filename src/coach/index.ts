@@ -3,7 +3,19 @@ export { TripTelemetryTracker, extractInstantTelemetry } from './monitors/teleme
 export type { WindowSample } from './monitors/telemetryMetrics';
 export { StaticRulesMonitor } from './monitors/staticRulesMonitor';
 export { HybridReasoningEngine } from './reasoning/reasoningEngine';
-export type { ReasoningEngine, HybridReasoningOptions } from './reasoning/reasoningEngine';
+export type {
+  ReasoningEngine,
+  ReasoningQueryWithSamplesInput,
+  HybridReasoningOptions,
+} from './reasoning/reasoningEngine';
+export { ObdToolRegistry, defaultObdToolRegistry } from './tools/obdToolRegistry';
+export { averageSpeedTool } from './tools/averageSpeedTool';
+export type {
+  ObdToolContext,
+  ObdToolDefinition,
+  ObdToolExecutionResult,
+  SarvamToolSchema,
+} from './tools/obdToolTypes';
 export { AnnouncementScheduler } from './scheduler/announcementScheduler';
 export { SarvamTtsService } from './tts/sarvamTtsService';
 export type { TtsService } from './tts/sarvamTtsService';

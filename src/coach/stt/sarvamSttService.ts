@@ -1,6 +1,4 @@
-import { File } from 'expo-file-system';
-import type { SarvamAI } from 'sarvamai';
-import { SpeechToTextClient } from 'sarvamai/speechToText';
+import { File, UploadType } from 'expo-file-system';
 import { SttTranscriptionRequest, SttTranscriptionResult } from '../types';
 
 export interface SttService {
@@ -8,71 +6,84 @@ export interface SttService {
   transcribe(request: SttTranscriptionRequest): Promise<SttTranscriptionResult>;
 }
 
+const SARVAM_STT_URL = 'https://api.sarvam.ai/speech-to-text';
+
+interface SarvamSttResponseBody {
+  transcript?: string;
+  language_code?: string | null;
+  error?: { message?: string };
+  message?: string;
+  detail?: unknown;
+}
+
 /**
- * Speech-to-Text Layer (Skeleton for Feature 2 — Driver Voice Queries):
+ * Speech-to-Text Layer (Sarvam AI Saaras v4):
  *
- * Uses the official `sarvamai/speechToText` SDK subpath (`SpeechToTextClient.transcribe`)
- * so Metro never pulls in the Node-only `play.mjs` helper (`child_process`).
+ * Uses `expo-file-system`'s native `File.upload` (`UploadType.MULTIPART`) to stream
+ * the recorded `.m4a` file directly via iOS/Android native multipart upload to
+ * `POST https://api.sarvam.ai/speech-to-text`, avoiding JS Blob / FormData polyfill issues.
  */
 export class SarvamSttService implements SttService {
   private apiKey: string;
-  private client: SpeechToTextClient | null = null;
 
   constructor(apiKey = '') {
     this.apiKey = apiKey;
-    this.rebuildClient();
   }
 
   public updateApiKey(apiKey: string): void {
-    if (apiKey !== this.apiKey) {
-      this.apiKey = apiKey;
-      this.rebuildClient();
-    }
+    this.apiKey = apiKey;
   }
 
   public async transcribe(request: SttTranscriptionRequest): Promise<SttTranscriptionResult> {
-    if (!this.client) {
+    const trimmedKey = this.apiKey.trim();
+    if (!trimmedKey) {
       throw new Error('Sarvam API key is required for Speech-to-Text.');
     }
 
     const startMs = Date.now();
     const audioFile = new File(request.audioFileUri);
-    const bytes = await audioFile.bytes();
 
-    try {
-      const response = await this.client.transcribe({
-        file: {
-          data: bytes,
-          filename: 'driver-query.m4a',
-          contentType: 'audio/m4a',
-        },
+    const uploadResult = await audioFile.upload(SARVAM_STT_URL, {
+      httpMethod: 'POST',
+      uploadType: UploadType.MULTIPART,
+      fieldName: 'file',
+      mimeType: 'audio/mp4',
+      headers: {
+        'api-subscription-key': trimmedKey,
+      },
+      parameters: {
         model: 'saaras:v4',
-        mode: (request.mode ?? 'codemix') as SarvamAI.Mode,
+        mode: request.mode ?? 'codemix',
         language_code:
           request.languageCode && request.languageCode !== 'unknown'
-            ? (request.languageCode as SarvamAI.SpeechToTextLanguage)
+            ? request.languageCode
             : 'unknown',
-      });
+      },
+    });
 
-      return {
-        transcript: response.transcript?.trim() ?? '',
-        detectedLanguageCode: response.language_code ?? undefined,
-        latencyMs: Date.now() - startMs,
-      };
-    } catch (err) {
-      const statusCode =
-        typeof err === 'object' && err !== null && 'statusCode' in err
-          ? (err as { statusCode?: number }).statusCode
-          : undefined;
-      const message = err instanceof Error ? err.message : 'Unknown error';
+    let data: SarvamSttResponseBody = {};
+    if (uploadResult.body?.trim()) {
+      try {
+        data = JSON.parse(uploadResult.body) as SarvamSttResponseBody;
+      } catch {
+        data = { message: uploadResult.body };
+      }
+    }
+
+    if (uploadResult.status < 200 || uploadResult.status >= 300) {
+      const detail =
+        data.error?.message ||
+        data.message ||
+        (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail ?? ''));
       throw new Error(
-        statusCode ? `Sarvam STT failed (HTTP ${statusCode}): ${message}` : `Sarvam STT failed: ${message}`
+        `Sarvam STT failed (HTTP ${uploadResult.status}): ${detail || 'Unknown error'}`
       );
     }
-  }
 
-  private rebuildClient(): void {
-    const trimmed = this.apiKey.trim();
-    this.client = trimmed ? new SpeechToTextClient({ apiSubscriptionKey: trimmed }) : null;
+    return {
+      transcript: data.transcript?.trim() ?? '',
+      detectedLanguageCode: data.language_code ?? undefined,
+      latencyMs: Date.now() - startMs,
+    };
   }
 }
