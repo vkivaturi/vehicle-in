@@ -14,7 +14,8 @@
     "expo-task-manager": "~58.0.17",
     "react": "19.3.0",
     "react-native": "0.88.2",
-    "react-native-ble-plx": "^3.5.1"
+    "react-native-ble-plx": "^3.5.1",
+    "sarvamai": "^1.1.25"
   },
   "devDependencies": {
     "@types/react": "~19.3.0",

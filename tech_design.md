@@ -1,0 +1,213 @@
+# Vehicle OBD (`vehicle-in`) — Technical Design Document
+
+## 1. Overview & Tech Stack
+
+**Vehicle OBD (`vehicle-in`)** is an Expo / React Native mobile application (iOS-first, Android-compatible) that connects to an ELM327 Bluetooth Low Energy (BLE) OBD-II adapter, captures real-time vehicle diagnostics + GPS telemetry into bounded local storage, and powers a **6-layer Voice Eco-Driving Coach & Diagnostic Assistant** using **Sarvam AI** (multilingual Indian-language TTS/Translate/STT) and a **Hybrid Reasoning Layer** (static eco-driving rules + OpenAI LLM skeleton).
+
+### Core Stack
+| Area | Technology |
+| :--- | :--- |
+| **Framework** | Expo SDK 58 (`expo ~58.1.5`), React Native `0.88.2`, React `19.3.0`, TypeScript `6.0.3` (`strict: true`) |
+| **BLE / OBD-II** | `react-native-ble-plx` (`^3.5.1`) — CoreBluetooth / Android BLE GATT serial transport |
+| **Audio (Beep, TTS, STT)** | `expo-audio` (`~58.0.12`) — `createAudioPlayer`, `setAudioModeAsync` (silent mode + background audio) |
+| **Storage & Sharing** | `expo-file-system` (`~58.0.18` modern `File`/`Paths` API), `expo-sharing`, `buffer` |
+| **Location & Background** | `expo-location`, `expo-task-manager` (`BACKGROUND_LOCATION_TASK`), iOS `UIBackgroundModes: ["bluetooth-central", "location", "audio"]` |
+| **AI Voice & Localization** | Official `sarvamai` TypeScript SDK (`SarvamAIClient` — `bulbul:v3` TTS, `mayura:v1` Translate, `saaras:v4` STT skeleton) |
+| **Reasoning** | Local deterministic static rules + OpenAI LLM integration skeleton |
+
+---
+
+## 2. Repository & Code Structure
+
+```text
+vehicle-in/
+├── App.tsx                                   # Root screen: BLE scan/connect, polling loop, storage/export, recent dumps, VoiceCoachCard
+├── app.json                                  # Expo config, iOS Info.plist permissions & background modes, config plugins
+├── package.json                              # Dependencies & scripts
+├── tsconfig.json                             # Strict TypeScript config
+├── .env.example                              # Template for EXPO_PUBLIC_SARVAM_API_KEY & EXPO_PUBLIC_OPENAI_API_KEY
+├── product.md                                # Product overview, capabilities, and implementation phasing
+├── tech_design.md                            # This technical design document
+├── assets/
+│   └── beep.wav                              # Audible confirmation beep played on each OBD reading dump
+└── src/
+    ├── types/
+    │   └── obd.ts                            # Core OBD & storage types (ObdReadingDump, ObdPidReading, GeoCoordinates, StorageStats)
+    ├── obd/
+    │   ├── bleObdClient.ts                   # BleObdClient singleton (GATT discovery, ELM327 init, Mode 01/03/07/09 polling) + generateSimulatedDump()
+    │   └── pids.ts                           # SAE J1979 Mode 01 PID decoder table (40+ PIDs), supported-PID bitmask parser, DTC & VIN parsers
+    ├── location/
+    │   └── locationTracker.ts                # Foreground & background GPS watcher (`expo-location` + `expo-task-manager`)
+    ├── storage/
+    │   └── readingsStorage.ts                # 10 MB FIFO JSONL storage (`obd-readings.jsonl`) & single-file JSON Share Sheet export
+    ├── audio/
+    │   └── beep.ts                           # Confirmation beep playback via `expo-audio`
+    ├── components/
+    │   └── VoiceCoachCard.tsx                # UI card for Sarvam Eco Voice Coach (API key, language chips, Eco Score, test/summary controls, feed)
+    └── coach/                                # 6-Layer Voice Eco-Driving Coach & Diagnostic Assistant
+        ├── index.ts                          # Barrel exports
+        ├── types.ts                          # Shared contracts across all 6 layers + SUPPORTED_LANGUAGES + DEFAULT_COACH_CONFIG
+        ├── monitors/
+        │   ├── telemetryMetrics.ts           # Instantaneous fuel math (MAF -> L/hr, km/L, ₹/km) & rolling TripTelemetryTracker
+        │   └── staticRulesMonitor.ts         # Deterministic eco-driving & vehicle-health monitor rules + periodic summary builder
+        ├── reasoning/
+        │   └── reasoningEngine.ts            # HybridReasoningEngine (static rules + Sarvam Translate active; OpenAI LLM skeleton)
+        ├── scheduler/
+        │   └── announcementScheduler.ts      # Priority queue, per-rule cooldowns, global spacing, serialized playback, periodic timer
+        ├── tts/
+        │   └── sarvamTtsService.ts           # Official `sarvamai` SDK (`textToSpeech.convert`) + cached WAV playback via `expo-audio`
+        ├── stt/
+        │   └── sarvamSttService.ts           # Official `sarvamai` SDK (`speechToText.transcribe`) skeleton (Feature 2)
+        └── orchestrator/
+            └── coachOrchestrator.ts          # Central CoachOrchestrator singleton wiring all 6 layers
+```
+
+---
+
+## 3. High-Level Architecture & Data Flows
+
+### 3.1 Feature 1 — Proactive Real-Time Fuel-Saving Coach (Implemented)
+
+```mermaid
+flowchart TD
+    A["ELM327 BLE Adapter / Demo Mode\n(src/obd/bleObdClient.ts)"] --> B["App Polling Loop (1-60s)\nApp.tsx -> takeSingleDump()"]
+    B --> C["Local JSONL Storage (10 MB FIFO)\nsrc/storage/readingsStorage.ts"]
+    B --> D["CoachOrchestrator.processObdReading()\nsrc/coach/orchestrator/coachOrchestrator.ts"]
+    D --> E["Monitoring Layer\nTripTelemetryTracker + StaticRulesMonitor"]
+    E -->|MonitorAlert| F["Reasoning Layer\nHybridReasoningEngine (Static Rules + Sarvam Translate)"]
+    F -->|CoachSuggestion| G["Scheduler Layer\nAnnouncementScheduler (Priority Queue + Cooldowns)"]
+    G -->|Serialized Dispatch| H["Sarvam TTS Layer\nSarvamTtsService (Bulbul v3 -> WAV Cache -> expo-audio)"]
+    H --> I["iOS / Android Speaker or Car Bluetooth Audio"]
+```
+
+### 3.2 Feature 2 — Conversational Driver OBD Q&A (Skeleton Ready)
+
+```mermaid
+flowchart LR
+    U["Driver Voice Query\n(Hindi / Tamil / English / etc.)"] --> STT["SarvamSttService\n(Saaras v3 STT)"]
+    STT -->|Transcript| ORC["CoachOrchestrator\nhandleDriverVoiceQuery / handleDriverTextQuery"]
+    ORC --> RSN["HybridReasoningEngine\nanswerDriverQuery (OpenAI LLM + TripTelemetrySummary)"]
+    RSN -->|Localized Answer| SCH["AnnouncementScheduler\n(High Priority)"]
+    SCH --> TTS["SarvamTtsService\n(Bulbul v3 TTS)"]
+    TTS --> SPK["Spoken Answer to Driver"]
+```
+
+---
+
+## 4. Core Telemetry & Platform Components
+
+### 4.1 BLE OBD-II Client (`src/obd/bleObdClient.ts` & `src/obd/pids.ts`)
+* **`BleObdClient` (`bleObdClient`)**:
+  * Scans for nearby BLE peripherals and flags likely OBD-II adapters (`IOS-Vlink`, `Vgate`, `iCar`, `OBD`, `ELM327`, or known serial GATT UUIDs).
+  * Connects and auto-discovers GATT serial read/write characteristics (Vgate `18F0`/`2AF0`/`2AF1`, `FFF0`/`FFF1`/`FFF2`, Microchip/Nordic UART, or fallback characteristic discovery).
+  * Initializes ELM327 (`ATZ`, `ATE0`, `ATL0`, `ATS0`, `ATH0`, `ATSP0`), queries supported Mode 01 PID bitmasks (`0100`–`01C0`), reads VIN (`0902`), Active DTCs (`03`), Pending DTCs (`07`), Battery Voltage (`ATRV`), and Protocol (`ATDP`).
+  * Automatically re-discovers vehicle PIDs if connected before ignition/ECU wake-up.
+* **`generateSimulatedDump()`**: Produces realistic simulated `ObdReadingDump` payloads (RPM, speed, coolant, load, throttle, MAF, fuel level, voltage) for end-to-end testing without a vehicle.
+* **`src/obd/pids.ts`**: Decodes 40+ SAE J1979 Mode 01 PIDs into `{ pid, name, raw, value, unit }` while preserving raw hex responses.
+
+### 4.2 Location Tracker (`src/location/locationTracker.ts`)
+* Manages foreground `Location.watchPositionAsync` and background `Location.startLocationUpdatesAsync` via `TaskManager.defineTask(BACKGROUND_LOCATION_TASK, ...)`.
+* Caches the latest `GeoCoordinates` snapshot in memory so `takeSingleDump()` attaches GPS coordinates without blocking the OBD polling loop.
+
+### 4.3 Bounded Local Storage (`src/storage/readingsStorage.ts`)
+* Persists every `ObdReadingDump` as one line in `Paths.document/obd-readings.jsonl`.
+* Enforces a hard **10 MB FIFO cap** (`MAX_STORAGE_BYTES`): measures UTF-8 byte sizes and prunes oldest lines first whenever exceeded.
+* `exportReadingsFile()` wraps stored JSONL lines into a single timestamped `.json` file in `Paths.cache` and invokes the native Share Sheet (`expo-sharing`).
+
+### 4.4 Audio Confirmation (`src/audio/beep.ts`)
+* Plays `assets/beep.wav` via `expo-audio` (`createAudioPlayer`, `setAudioModeAsync`) with `playsInSilentMode: true`, `interruptionMode: 'mixWithOthers'`, and dynamic `shouldPlayInBackground`.
+
+---
+
+## 5. Voice Eco-Driving Coach — 6-Layer Technical Deep Dive
+
+### Layer 1: Monitoring (`src/coach/monitors/`)
+* **`telemetryMetrics.ts`**:
+  * `extractInstantTelemetry(dump, fuelPriceInrPerLiter)`: Extracts numeric PIDs and calculates:
+    * **Instantaneous Fuel Rate (L/hr):** `(MAF_g_s * 3600) / (14.7 * 745)`
+    * **Instantaneous Mileage (km/L):** `speedKmh / fuelRateLph` (clamped to `[1, 45]` km/L when speed ≥ 3 km/h)
+    * **Cost per km (₹/km):** `fuelPriceInrPerLiter / instantKmpl`
+  * `TripTelemetryTracker`: Stateful rolling accumulator maintaining `avgSpeedKmh`, `maxSpeedKmh`, `maxRpm`, `avgKmpl`, `totalIdleSeconds`, `continuousIdleSeconds`, `harshAccelCount`, `highRpmEventCount`, `estimatedFuelWastedInr`, and a `0–100` `ecoScore`.
+* **`staticRulesMonitor.ts` (`StaticRulesMonitor`)**:
+  * Evaluates each reading against configurable `StaticMonitorThresholds` and emits prioritized `MonitorAlert[]`:
+    * `engine_overheating` (`critical`): Coolant ≥ 105°C
+    * `active_dtc_detected` (`high`): `activeDtcs.length > 0`
+    * `harsh_acceleration` (`high`): Throttle ≥ 48% & Engine Load ≥ 60%, or RPM jump ≥ 900 rpm while moving
+    * `high_rpm_late_shift` (`medium`): RPM ≥ 2600 at 15–70 km/h
+    * `excessive_idling` (`medium`): Continuous stationary idling ≥ 45s
+    * `cold_engine_revving` (`medium`): Coolant < 65°C & RPM ≥ 2500
+    * `rich_fuel_trim` (`low`): LTFT ≥ 10% or STFT ≥ 12%
+  * `buildPeriodicSummaryAlert(summary)`: Generates a concise periodic eco-score, average mileage, and ₹ savings summary.
+
+### Layer 2: Reasoning (`src/coach/reasoning/reasoningEngine.ts`)
+* Defines the `ReasoningEngine` interface with two methods:
+  * `generateDrivingSuggestion(input: ReasoningAlertInput)` — **Feature 1**
+  * `answerDriverQuery(input: ReasoningQueryInput)` — **Feature 2**
+* **`HybridReasoningEngine`**:
+  * **Phase 1 (Active):** Uses deterministic static monitor alerts for instant, zero-hallucination in-drive coaching. When `languageCode !== 'en-IN'` and `translateWithSarvam` is enabled, localizes the English coaching message into natural colloquial Indian-language text via `SarvamAIClient.text.translate(...)` (`model: "mayura:v1"`, `mode: "modern-colloquial"`), falling back gracefully to English on network error.
+  * **Phase 2 (Skeleton):** `answerDriverQuery(...)` accepts driver questions + `TripTelemetrySummary` + recent readings, ready to call OpenAI Chat Completions (`gpt-4o-mini` or configured model) with OBD context.
+
+### Layer 3: Scheduler (`src/coach/scheduler/announcementScheduler.ts`)
+* **`AnnouncementScheduler`** prevents alert fatigue and overlapping audio:
+  * **Priority Queue:** Sorts pending `ScheduledAnnouncement` items by `PRIORITY_WEIGHT` (`critical: 4 > high: 3 > medium: 2 > low: 1`), bounded by `maxQueueSize` (default `5`).
+  * **Per-Rule Cooldowns:** Suppresses duplicate alerts from the same `MonitorRuleId` within `perRuleCooldownSec` (default `60s`), unless `critical`.
+  * **Global Spacing:** Enforces `minAnnouncementGapSec` (default `20s`) between spoken announcements (`critical` alerts bypass wait time).
+  * **Serialized Playback:** Awaits completion of each `onSpeak` call before dispatching the next queued item.
+  * **Periodic Timer:** Runs `onPeriodicTick` every `periodicSummarySec` (default `120s`) while Voice Coach is enabled.
+
+### Layer 4: Text-to-Speech (`src/coach/tts/sarvamTtsService.ts`)
+* **`SarvamTtsService`** implements `TtsService`:
+  * Uses the official `sarvamai` SDK (`SarvamAIClient.textToSpeech.convert(...)`) with `model: "bulbul:v3"`, `speaker: "shubh"`, `language_code`, `pace: 1.0`, `speech_sample_rate: 22050`, and `enable_preprocessing: true`, handling typed `SarvamAIError` exceptions.
+  * Decodes the returned `audios[0]` base64 WAV string via `new Uint8Array(Buffer.from(audioBase64, 'base64'))` and writes it to a rotating cache file (`Paths.cache/sarvam-coach-tts-{0..3}.wav`) using `expo-file-system`.
+  * Configures `expo-audio` (`playsInSilentMode: true`, `shouldPlayInBackground`, `interruptionMode: 'duckOthers'`) and plays via `createAudioPlayer({ uri })`, resolving cleanly on `playbackStatusUpdate` (`status.didJustFinish`) with a 25s safety timeout.
+  * Supports 10 Indian languages: `en-IN`, `hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, `mr-IN`, `bn-IN`, `gu-IN`, `ml-IN`, `pa-IN`.
+
+### Layer 5: Speech-to-Text (`src/coach/stt/sarvamSttService.ts`)
+* **`SarvamSttService`** (Feature 2 skeleton) implements `SttService`:
+  * Reads recorded `.m4a` bytes via `expo-file-system` (`new File(uri).bytes()`) and calls `SarvamAIClient.speechToText.transcribe(...)` (`model: "saaras:v4"`, `mode: "codemix"`), returning `{ transcript, detectedLanguageCode, latencyMs }`.
+
+### Layer 6: Orchestrator (`src/coach/orchestrator/coachOrchestrator.ts`)
+* **`CoachOrchestrator` (`coachOrchestrator`)** is the single facade consumed by the React UI:
+  * Exposes reactive `subscribe(listener)` state snapshots (`CoachStateSnapshot`) for UI rendering.
+  * **`processObdReading(dump)`**: Feeds every live/simulated OBD dump into `TripTelemetryTracker` → `StaticRulesMonitor` → `HybridReasoningEngine` → `AnnouncementScheduler` → `SarvamTtsService`.
+  * **`speakTestAnnouncement()` & `announcePeriodicSummary()`**: Direct controls for testing Sarvam TTS/localization and triggering on-demand summaries.
+  * **`handleDriverVoiceQuery(audioFileUri)` & `handleDriverTextQuery(queryText)`**: Phase 2 entrypoints for conversational OBD Q&A.
+  * Syncs background audio mode (`setBackgroundAudioEnabled`) and stops playback cleanly on disable/unmount.
+
+---
+
+## 6. UI Integration (`App.tsx` & `src/components/VoiceCoachCard.tsx`)
+
+* **`App.tsx`**:
+  * Calls `coachOrchestrator.processObdReading(dump)` (non-blocking) inside `takeSingleDump()` immediately after each reading is persisted and beeped.
+  * Propagates the **Run in Background** switch to `coachOrchestrator.setBackgroundAudioEnabled(nextValue)`.
+  * Calls `coachOrchestrator.stopSpeaking()` on unmount.
+  * Renders `<VoiceCoachCard />` between Logging Controls and Storage/Export.
+* **`VoiceCoachCard.tsx`**:
+  * Subscribes to `coachOrchestrator.subscribe(...)`.
+  * Provides: Enable/Disable switch, live Eco Metrics strip (Eco Score, Avg Mileage, Est. Waste in ₹, Idle seconds), masked Sarvam API key input (pre-filled from `EXPO_PUBLIC_SARVAM_API_KEY` if set), horizontal Indian language selector, **Test Sarvam Voice** / **Speak Summary** / **Stop** buttons, and a live **Recent Announcements** feed showing status (`QUEUED` / `SPEAKING` / `SPOKEN` / `FAILED`) and localized + English text.
+
+---
+
+## 7. Configuration, Security & Permissions
+
+* **Environment Variables (`.env`, gitignored):**
+  * `EXPO_PUBLIC_SARVAM_API_KEY` — Sarvam AI subscription key (`api-subscription-key` header)
+  * `EXPO_PUBLIC_OPENAI_API_KEY` — OpenAI API key (used in Phase 2 Reasoning)
+  * Keys are **never** hardcoded or committed; `.env` is excluded in `.gitignore`, and `.env.example` documents the expected variables.
+* **iOS Permissions (`app.json`):**
+  * Bluetooth (`NSBluetoothAlwaysUsageDescription`, `NSBluetoothPeripheralUsageDescription`)
+  * Location (`Always` & `WhenInUse` via `expo-location` plugin)
+  * Background Modes (`bluetooth-central`, `location`, `audio`)
+  * *Phase 2 addition:* `NSMicrophoneUsageDescription` will be added to `app.json` when wiring `expo-audio` `AudioRecorder` for voice queries.
+
+---
+
+## 8. Phase 2 & Future Extension Points
+
+1. **OpenAI LLM Reasoning (`src/coach/reasoning/reasoningEngine.ts`):**
+   * Implement OpenAI Chat Completions inside `answerDriverQuery(...)` (and optionally enrich `generateDrivingSuggestion(...)`) using a compact JSON summary of `TripTelemetrySummary` + recent PIDs/DTCs so drivers can ask about emissions/pollution, average speed, fuel trends, and maintenance.
+2. **Hands-Free Voice Input (`src/coach/stt/sarvamSttService.ts` + `VoiceCoachCard.tsx`):**
+   * Add a push-to-talk `AudioRecorder` (`expo-audio`) button that records `.m4a`, resets audio mode for speaker playback, and calls `coachOrchestrator.handleDriverVoiceQuery(uri)`.
+3. **Sarvam Edge On-Device Migration:**
+   * Because TTS (`TtsService`) and STT (`SttService`) are abstracted behind interfaces in `CoachOrchestrator`, swapping cloud REST calls for **Sarvam Edge** on-device mobile runtimes requires implementing those two interfaces without changing Monitors, Scheduler, Orchestrator, or UI code.

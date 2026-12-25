@@ -1,0 +1,180 @@
+import { Buffer } from 'buffer';
+import { AudioPlayer, createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { File, Paths } from 'expo-file-system';
+import type { SarvamAI } from 'sarvamai';
+import { TextToSpeechClient } from 'sarvamai/textToSpeech';
+import { TtsSynthesisRequest, TtsSynthesisResult } from '../types';
+
+export interface TtsService {
+  updateConfig(options: { apiKey?: string; backgroundAudioEnabled?: boolean }): void;
+  synthesize(request: TtsSynthesisRequest): Promise<TtsSynthesisResult>;
+  speak(request: TtsSynthesisRequest): Promise<TtsSynthesisResult>;
+  stop(): void;
+}
+
+const MAX_PLAYBACK_TIMEOUT_MS = 25000;
+
+/**
+ * Text-to-Speech Layer (Official `sarvamai/textToSpeech` SDK + expo-audio playback):
+ *
+ * Uses `TextToSpeechClient.convert(...)` (Bulbul TTS) directly from the subpath export
+ * so Metro never pulls in the Node-only `play.mjs` helper (`child_process`).
+ * Writes decoded WAV bytes to Expo's cache directory and plays via `expo-audio`.
+ */
+export class SarvamTtsService implements TtsService {
+  private apiKey: string;
+  private client: TextToSpeechClient | null = null;
+  private backgroundAudioEnabled = false;
+  private activePlayer: AudioPlayer | null = null;
+  private activePlaybackCleanup: (() => void) | null = null;
+  private fileCounter = 0;
+
+  constructor(apiKey = '') {
+    this.apiKey = apiKey;
+    this.rebuildClient();
+  }
+
+  public updateConfig(options: { apiKey?: string; backgroundAudioEnabled?: boolean }): void {
+    if (options.apiKey !== undefined && options.apiKey !== this.apiKey) {
+      this.apiKey = options.apiKey;
+      this.rebuildClient();
+    }
+    if (options.backgroundAudioEnabled !== undefined) {
+      this.backgroundAudioEnabled = options.backgroundAudioEnabled;
+    }
+  }
+
+  public async synthesize(request: TtsSynthesisRequest): Promise<TtsSynthesisResult> {
+    const client = this.ensureClient();
+    const cleanText = request.text.trim();
+    if (!cleanText) {
+      throw new Error('Cannot synthesize empty text.');
+    }
+
+    const startMs = Date.now();
+    const model = (request.model ?? 'bulbul:v3') as SarvamAI.TextToSpeechModel;
+    const speaker = (request.speaker ?? 'shubh') as SarvamAI.TextToSpeechSpeaker;
+
+    let response: SarvamAI.TextToSpeechResponse;
+    try {
+      response = await client.convert({
+        text: cleanText,
+        language_code: request.languageCode as SarvamAI.TextToSpeechLanguage,
+        speaker,
+        model,
+        pace: request.pace ?? 1.0,
+        speech_sample_rate: 22050,
+        enable_preprocessing: true,
+      });
+    } catch (err) {
+      const statusCode =
+        typeof err === 'object' && err !== null && 'statusCode' in err
+          ? (err as { statusCode?: number }).statusCode
+          : undefined;
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      throw new Error(
+        statusCode ? `Sarvam TTS failed (HTTP ${statusCode}): ${message}` : `Sarvam TTS failed: ${message}`
+      );
+    }
+
+    const audioBase64 = response.audios?.[0];
+    if (!audioBase64) {
+      throw new Error('Sarvam TTS returned an empty audio payload.');
+    }
+
+    const wavBytes = new Uint8Array(Buffer.from(audioBase64, 'base64'));
+    this.fileCounter = (this.fileCounter + 1) % 4;
+    const outputFile = new File(Paths.cache, `sarvam-coach-tts-${this.fileCounter}.wav`);
+    await outputFile.write(wavBytes);
+
+    return {
+      audioBase64,
+      localFileUri: outputFile.uri,
+      languageCode: request.languageCode,
+      spokenText: cleanText,
+      latencyMs: Date.now() - startMs,
+    };
+  }
+
+  public async speak(request: TtsSynthesisRequest): Promise<TtsSynthesisResult> {
+    const result = await this.synthesize(request);
+    await this.playAudioFile(result.localFileUri);
+    return result;
+  }
+
+  public stop(): void {
+    if (this.activePlaybackCleanup) {
+      this.activePlaybackCleanup();
+      this.activePlaybackCleanup = null;
+    }
+    if (this.activePlayer) {
+      try {
+        this.activePlayer.pause();
+        this.activePlayer.remove();
+      } catch {
+        // ignore cleanup errors
+      }
+      this.activePlayer = null;
+    }
+  }
+
+  private rebuildClient(): void {
+    const trimmed = this.apiKey.trim();
+    this.client = trimmed ? new TextToSpeechClient({ apiSubscriptionKey: trimmed }) : null;
+  }
+
+  private ensureClient(): TextToSpeechClient {
+    if (!this.client) {
+      throw new Error('Sarvam API key is not configured. Enter your key in Voice Coach settings.');
+    }
+    return this.client;
+  }
+
+  private async playAudioFile(fileUri: string): Promise<void> {
+    this.stop();
+
+    await setAudioModeAsync({
+      playsInSilentMode: true,
+      shouldPlayInBackground: this.backgroundAudioEnabled,
+      interruptionMode: 'duckOthers',
+    });
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const player = createAudioPlayer({ uri: fileUri }, { updateInterval: 200 });
+      this.activePlayer = player;
+
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+          timeoutHandle = null;
+        }
+        subscription.remove();
+        this.activePlaybackCleanup = null;
+        if (this.activePlayer === player) {
+          try {
+            player.remove();
+          } catch {
+            // ignore
+          }
+          this.activePlayer = null;
+        }
+        resolve();
+      };
+
+      const subscription = player.addListener('playbackStatusUpdate', (status) => {
+        if (status.didJustFinish) {
+          finish();
+        }
+      });
+
+      this.activePlaybackCleanup = finish;
+      timeoutHandle = setTimeout(finish, MAX_PLAYBACK_TIMEOUT_MS);
+
+      player.play();
+    });
+  }
+}

@@ -14,6 +14,8 @@ import {
   View,
 } from 'react-native';
 import { playReadingBeep, releaseBeepPlayer, setBeepBackgroundEnabled } from './src/audio/beep';
+import { coachOrchestrator } from './src/coach';
+import { VoiceCoachCard } from './src/components/VoiceCoachCard';
 import {
   disableBackgroundTracking,
   enableBackgroundTracking,
@@ -130,6 +132,7 @@ export default function App() {
       stopAllLocationTracking().catch(() => {});
       bleObdClient.stopScan();
       bleObdClient.disconnect().catch(() => {});
+      coachOrchestrator.stopSpeaking();
       releaseBeepPlayer();
     };
   }, []);
@@ -200,6 +203,11 @@ export default function App() {
 
       // Beep immediately after the reading is captured and stored
       await playReadingBeep();
+
+      // Feed reading into Voice Eco-Driving Coach orchestrator (non-blocking)
+      coachOrchestrator.processObdReading(dump).catch((coachErr) => {
+        console.warn('Voice coach processing failed:', coachErr);
+      });
 
       const pidCount = Object.keys(dump.pids).length;
       setStatusMessage(
@@ -272,12 +280,14 @@ export default function App() {
         return;
       }
       await setBeepBackgroundEnabled(true);
+      coachOrchestrator.setBackgroundAudioEnabled(true);
       setBackgroundEnabled(true);
       setLocationReady(true);
       setStatusMessage('Background logging enabled (BLE + GPS stay active with screen locked)');
     } else {
       await disableBackgroundTracking();
       await setBeepBackgroundEnabled(false);
+      coachOrchestrator.setBackgroundAudioEnabled(false);
       setBackgroundEnabled(false);
       setStatusMessage('Background logging disabled');
     }
@@ -720,9 +730,12 @@ export default function App() {
           </View>
         </View>
 
+        {/* Sarvam Eco Voice Coach Card */}
+        <VoiceCoachCard />
+
         {/* Storage & Share Export Card */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>3. Storage (10 MB Max) & Share Export</Text>
+          <Text style={styles.cardTitle}>4. Storage (10 MB Max) & Share Export</Text>
 
           <View style={styles.storageStatsRow}>
             <Text style={styles.storageMainText}>
