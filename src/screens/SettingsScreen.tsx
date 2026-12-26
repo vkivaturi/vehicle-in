@@ -33,7 +33,6 @@ export interface SettingsScreenProps {
   locationReady: boolean;
   sarvamApiKey: string;
   languageCode: SarvamLanguageCode;
-  voiceCoachEnabled: boolean;
   tipFrequencyLabel: string;
   activeRuleCount: number;
   totalRuleCount: number;
@@ -46,7 +45,6 @@ export interface SettingsScreenProps {
   onChangeInterval: (sec: number) => void;
   onToggleBackground: (enabled: boolean) => void;
   onToggleBeep: (enabled: boolean) => void;
-  onToggleVoiceCoach: (enabled: boolean) => void;
   onCycleTipFrequency: () => void;
   onOpenMonitorRules: () => void;
   onChangeSarvamKey: (key: string) => void;
@@ -67,7 +65,6 @@ export function SettingsScreen({
   locationReady,
   sarvamApiKey,
   languageCode,
-  voiceCoachEnabled,
   tipFrequencyLabel,
   activeRuleCount,
   totalRuleCount,
@@ -80,7 +77,6 @@ export function SettingsScreen({
   onChangeInterval,
   onToggleBackground,
   onToggleBeep,
-  onToggleVoiceCoach,
   onCycleTipFrequency,
   onOpenMonitorRules,
   onChangeSarvamKey,
@@ -250,16 +246,6 @@ export function SettingsScreen({
         </View>
       </View>
       <View style={styles.groupCard}>
-        <View style={[styles.row, styles.rowBorder]}>
-          <View style={styles.flex1}>
-            <Text style={styles.rowLabel}>Eco insights monitor</Text>
-            <Text style={styles.rowSub}>
-              Checks past 5 min locally; audio plays only on button tap
-            </Text>
-          </View>
-          <PillSwitch value={voiceCoachEnabled} onValueChange={onToggleVoiceCoach} />
-        </View>
-
         <TouchableOpacity
           activeOpacity={0.75}
           onPress={onCycleTipFrequency}

@@ -315,7 +315,7 @@ export interface CoachStateSnapshot {
 }
 
 export const DEFAULT_COACH_CONFIG: CoachConfig = {
-  enabled: false,
+  enabled: true,
   sarvamApiKey: process.env.EXPO_PUBLIC_SARVAM_API_KEY ?? '',
   sarvamChatModel: 'sarvam-105b-conversations',
   languageCode: 'en-IN',

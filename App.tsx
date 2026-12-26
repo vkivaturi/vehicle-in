@@ -498,19 +498,6 @@ export default function App() {
     saveCoachSettings({ speaker: next }).catch(() => {});
   }, [coachSpeaker]);
 
-  const handleToggleVoiceCoach = useCallback(
-    (enabled: boolean) => {
-      coachOrchestrator.updateConfig({
-        enabled,
-        sarvamApiKey: sarvamApiKey.trim(),
-        languageCode: coachLanguage,
-        speaker: coachSpeaker,
-        tipFrequencySec,
-      });
-    },
-    [sarvamApiKey, coachLanguage, coachSpeaker, tipFrequencySec]
-  );
-
   const handleSelectTipFrequency = useCallback((sec: number) => {
     setTipFrequencySec(sec);
     coachOrchestrator.updateConfig({ tipFrequencySec: sec });
@@ -610,13 +597,9 @@ export default function App() {
                   snapshot={coachSnapshot}
                   languageCode={coachLanguage}
                   speaker={coachSpeaker}
-                  tipFrequencySec={tipFrequencySec}
                   hasSarvamKey={hasSarvamKey}
-                  onToggleVoiceEnabled={handleToggleVoiceCoach}
                   onSelectLanguage={handleSelectLanguage}
-                  onSelectTipFrequency={handleSelectTipFrequency}
                   onCycleSpeaker={handleCycleSpeaker}
-                  onOpenMonitorRules={() => setShowMonitorRules(true)}
                   onOpenSettingsForKey={() => setActiveTab('settings')}
                 />
               ) : null}
@@ -634,7 +617,6 @@ export default function App() {
                   locationReady={locationReady}
                   sarvamApiKey={sarvamApiKey}
                   languageCode={coachLanguage}
-                  voiceCoachEnabled={coachSnapshot.enabled}
                   tipFrequencyLabel={tipFrequencyLabel}
                   activeRuleCount={activeRuleCount}
                   totalRuleCount={coachSnapshot.monitorRules.length}
@@ -647,7 +629,6 @@ export default function App() {
                   onChangeInterval={applyPollInterval}
                   onToggleBackground={handleToggleBackground}
                   onToggleBeep={setBeepEnabled}
-                  onToggleVoiceCoach={handleToggleVoiceCoach}
                   onCycleTipFrequency={handleCycleTipFrequency}
                   onOpenMonitorRules={() => setShowMonitorRules(true)}
                   onChangeSarvamKey={handleChangeSarvamKey}
