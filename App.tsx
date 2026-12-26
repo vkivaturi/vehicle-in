@@ -130,9 +130,10 @@ export default function App() {
     });
   }, [sarvamApiKey, coachLanguage, coachSpeaker, tipFrequencySec]);
 
-  // Startup: subscribe to coach, load persisted settings & readings, start foreground GPS
+  // Startup: subscribe to coach, init SQLite store, load persisted settings & readings, start foreground GPS
   useEffect(() => {
     const unsubscribeCoach = coachOrchestrator.subscribe(setCoachSnapshot);
+    coachOrchestrator.initSqlStore().catch(() => {});
 
     loadCoachSettings()
       .then((saved) => {
@@ -458,6 +459,7 @@ export default function App() {
           style: 'destructive',
           onPress: async () => {
             const stats = await clearAllReadings();
+            await coachOrchestrator.clearSqlStore();
             setStorageStats(stats);
             setRecentReadings([]);
             setDetailReading(null);

@@ -10,7 +10,7 @@
 | **Framework** | Expo SDK 58 (`expo ~58.1.5`), React Native `0.88.2`, React `19.3.0`, TypeScript `6.0.3` (`strict: true`) |
 | **BLE / OBD-II** | `react-native-ble-plx` (`^3.5.1`) — CoreBluetooth / Android BLE GATT serial transport |
 | **Audio (Beep, TTS, STT)** | `expo-audio` (`~58.0.12`) — `createAudioPlayer`, `setAudioModeAsync` (silent mode + background audio) |
-| **Storage & Sharing** | `expo-file-system` (`~58.0.18` modern `File`/`Paths` API), `expo-sharing`, `buffer` |
+| **Storage & Sharing** | `expo-sqlite` (dynamic `obd_readings` + `obd_schema_metadata` tables), `expo-file-system` (`obd-readings.jsonl` 10 MB FIFO + `coach-settings.json`), `expo-sharing`, `buffer` |
 | **Location & Background** | `expo-location`, `expo-task-manager` (`BACKGROUND_LOCATION_TASK`), iOS `UIBackgroundModes: ["bluetooth-central", "location", "audio"]` |
 | **AI Voice, Reasoning & Localization** | Official `sarvamai` TypeScript SDK (`sarvamai/chat` `sarvam-105b-conversations`, `sarvamai/speechToText` `saaras:v4`, `sarvamai/text` `mayura:v1`, `sarvamai/textToSpeech` `bulbul:v3`) — single Sarvam API key |
 | **Reasoning & Tools** | Local deterministic static monitor rules + Sarvam LLM tool-calling over modular `ObdToolRegistry` (`src/coach/tools/`) |
@@ -39,6 +39,8 @@ vehicle-in/
     ├── location/
     │   └── locationTracker.ts                # Foreground & background GPS watcher (`expo-location` + `expo-task-manager`)
     ├── storage/
+    │   ├── obdSqlStore.ts                    # Dynamic SQLite store (waits 5 readings -> builds `obd_readings` & `obd_schema_metadata`, read-only SQL executor)
+    │   ├── coachSettingsStorage.ts           # Persists Sarvam API key, language, speaker, tip frequency on-device
     │   └── readingsStorage.ts                # 10 MB FIFO JSONL storage (`obd-readings.jsonl`) & single-file JSON Share Sheet export
     ├── audio/
     │   └── beep.ts                           # Confirmation beep playback via `expo-audio`
@@ -51,9 +53,9 @@ vehicle-in/
         │   ├── telemetryMetrics.ts           # Rolling 5-min sliding window (MAF -> L/hr, km/L, ₹/km) & TripTelemetryTracker
         │   └── staticRulesMonitor.ts         # User-configurable static eco-driving rules + 5-min window evaluator
         ├── tools/
-        │   ├── obdToolTypes.ts               # Modular ObdToolDefinition & ObdToolContext contracts
-        │   ├── averageSpeedTool.ts           # Tool #1: get_average_speed_last_5_min (PID 0D over past 5 min)
-        │   └── obdToolRegistry.ts            # Central ObdToolRegistry exporting Sarvam tool schemas & dispatcher
+        │   ├── obdToolTypes.ts               # Modular async/sync ObdToolDefinition & ObdToolContext contracts
+        │   ├── sqlQueryTool.ts               # Primary tool: `run_obd_sql_query` (strict read-only SQLite SELECT executor)
+        │   └── obdToolRegistry.ts            # Central ObdToolRegistry exporting Sarvam tool schemas & async dispatcher
         ├── reasoning/
         │   └── reasoningEngine.ts            # HybridReasoningEngine (static rules + Sarvam Chat LLM tool-calling + Mayura Translate)
         ├── scheduler/
@@ -84,15 +86,17 @@ flowchart TD
     H --> I["iOS / Android Speaker or Car Bluetooth Audio"]
 ```
 
-### 3.2 Feature 2 — Hold-to-Ask Driver Voice Q&A (Implemented with Modular Tools)
+### 3.2 Feature 2 — Hold-to-Ask Driver Voice Q&A (Dynamic SQLite + Text-to-SQL)
 
 ```mermaid
 flowchart LR
-    U["Hold-to-Ask Mic Recording\n(expo-audio useAudioRecorder)"] --> STT["SarvamSttService\n(sarvamai/speechToText · saaras:v4)"]
+    U["Hold-to-Ask Mic Recording\n(expo-audio useAudioRecorder)"] --> STT["SarvamSttService\n(expo-file-system native multipart · saaras:v4)"]
     STT -->|Transcript| ORC["CoachOrchestrator\nhandleDriverVoiceQuery()"]
-    ORC --> RSN["HybridReasoningEngine\n(sarvamai/chat · sarvam-105b-conversations)"]
-    RSN -->|Tool Call| REG["ObdToolRegistry\nget_average_speed_last_5_min()"]
-    REG -->|5-min Speed JSON| RSN
+    META["SQLite obd_schema_metadata\n(Metadata ONLY — zero raw rows)"] --> RSN["HybridReasoningEngine\n(sarvamai/chat · sarvam-105b-conversations)"]
+    ORC --> RSN
+    RSN -->|SQLite SELECT| TOOL["ObdToolRegistry\nrun_obd_sql_query()"]
+    TOOL -->|Deterministic Query| DB[("SQLite obd_readings\n(Dynamic schema after 5 readings)")]
+    DB -->|Compact Result <=25 rows| RSN
     RSN -->|Mayura Translate| TTS["SarvamTtsService\n(sarvamai/textToSpeech · bulbul:v3)"]
     TTS --> SPK["Spoken Answer over Speaker / Car Bluetooth"]
 ```

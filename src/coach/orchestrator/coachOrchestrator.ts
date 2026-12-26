@@ -1,3 +1,4 @@
+import { obdSqlStore, SqlStoreStatus } from '../../storage/obdSqlStore';
 import { ObdReadingDump } from '../../types/obd';
 import { StaticRulesMonitor } from '../monitors/staticRulesMonitor';
 import { TripTelemetryTracker } from '../monitors/telemetryMetrics';
@@ -46,6 +47,7 @@ export class CoachOrchestrator {
   private recentReadings: ObdReadingDump[] = [];
   private localInsights: ScheduledAnnouncement[] = [];
   private lastVoiceQuery: VoiceQueryTurn | null = null;
+  private sqlStatus: SqlStoreStatus = obdSqlStore.getStatus();
   private isProcessing = false;
   private isListening = false;
   private lastError: string | null = null;
@@ -161,8 +163,28 @@ export class CoachOrchestrator {
     this.tts.updateConfig({ backgroundAudioEnabled: enabled });
   }
 
+  public async initSqlStore(): Promise<void> {
+    try {
+      this.sqlStatus = await obdSqlStore.init();
+      this.emitState();
+    } catch (err) {
+      console.warn('Failed to initialize SQLite OBD store:', err);
+    }
+  }
+
+  public async clearSqlStore(): Promise<void> {
+    try {
+      this.sqlStatus = await obdSqlStore.clearAll();
+      this.emitState();
+    } catch (err) {
+      console.warn('Failed to clear SQLite OBD store:', err);
+    }
+  }
+
   /**
-   * Continuously records every OBD-II reading into the 5-minute sliding window.
+   * Continuously records every OBD-II reading into both:
+   * 1. The 5-minute sliding window (for instant eco-driving stats & rules)
+   * 2. The dynamic SQLite store (`obd_readings` + `obd_schema_metadata` after first 5 readings)
    * Never auto-plays audio or calls Sarvam cloud APIs.
    */
   public async processObdReading(dump: ObdReadingDump): Promise<void> {
@@ -171,6 +193,12 @@ export class CoachOrchestrator {
 
     const rules = this.monitor.getRules();
     this.tracker.record(dump, this.config.fuelPriceInrPerLiter, rules);
+
+    try {
+      this.sqlStatus = await obdSqlStore.ingestReading(dump);
+    } catch (err) {
+      console.warn('SQLite OBD ingest failed:', err);
+    }
 
     this.emitState();
   }
@@ -322,6 +350,7 @@ export class CoachOrchestrator {
         spokenAnswer: reasoningResult.spokenText,
         languageCode: this.config.languageCode,
         toolsUsed: reasoningResult.toolsUsed ?? [],
+        executedSql: reasoningResult.executedSql,
         timestampMs: Date.now(),
       };
 
@@ -380,6 +409,7 @@ export class CoachOrchestrator {
       isListening: this.isListening,
       queueLength: sched.queueLength,
       tripSummary: this.tracker.getSummary(rules),
+      sqlStatus: this.sqlStatus,
       monitorRules: rules,
       recentAnnouncements: combined,
       lastVoiceQuery: this.lastVoiceQuery,

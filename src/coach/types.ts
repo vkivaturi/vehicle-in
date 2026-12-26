@@ -1,3 +1,4 @@
+import { SqlStoreStatus } from '../storage/obdSqlStore';
 import { ObdReadingDump } from '../types/obd';
 
 export type SarvamLanguageCode =
@@ -263,6 +264,7 @@ export interface ReasoningResult {
   spokenText: string;
   source: 'static_rule' | 'sarvam_llm';
   toolsUsed?: string[];
+  executedSql?: string;
 }
 
 export interface VoiceQueryTurn {
@@ -272,6 +274,7 @@ export interface VoiceQueryTurn {
   spokenAnswer: string;
   languageCode: SarvamLanguageCode;
   toolsUsed: string[];
+  executedSql?: string;
   timestampMs: number;
 }
 
@@ -303,6 +306,7 @@ export interface CoachStateSnapshot {
   isListening: boolean;
   queueLength: number;
   tripSummary: TripTelemetrySummary;
+  sqlStatus: SqlStoreStatus;
   monitorRules: MonitorRuleConfig[];
   recentAnnouncements: ScheduledAnnouncement[];
   lastVoiceQuery: VoiceQueryTurn | null;

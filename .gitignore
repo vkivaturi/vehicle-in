@@ -53,3 +53,7 @@ coverage/
 # Local OBD export samples
 obd-readings.jsonl
 vehicle-obd-readings-*.json
+# @generated expo skills start
+.agents/skills/expo-sqlite
+.claude/skills/expo-sqlite
+# @generated expo skills end

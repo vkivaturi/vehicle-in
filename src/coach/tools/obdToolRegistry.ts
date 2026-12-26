@@ -1,20 +1,15 @@
-import { averageSpeedTool } from './averageSpeedTool';
-import {
-  ObdToolContext,
-  ObdToolDefinition,
-  ObdToolExecutionResult,
-  SarvamToolSchema,
-} from './obdToolTypes';
+import { ObdToolContext, ObdToolDefinition, ObdToolExecutionResult, SarvamToolSchema } from './obdToolTypes';
+import { sqlQueryTool } from './sqlQueryTool';
 
 /**
  * Central modular registry for OBD-II voice Q&A tools exposed to Sarvam Reasoning LLM.
- * To add new capabilities later (e.g., pollution, mileage, DTCs, idling), create a new
- * `ObdToolDefinition` file and register it here.
+ * Primary tool: `run_obd_sql_query` (deterministic SQLite execution over dynamically
+ * discovered vehicle columns). Additional tools can be registered cleanly via `register(...)`.
  */
 export class ObdToolRegistry {
   private tools = new Map<string, ObdToolDefinition>();
 
-  constructor(initialTools: ObdToolDefinition[] = [averageSpeedTool]) {
+  constructor(initialTools: ObdToolDefinition[] = [sqlQueryTool]) {
     for (const tool of initialTools) {
       this.register(tool);
     }
@@ -39,11 +34,11 @@ export class ObdToolRegistry {
     }));
   }
 
-  public executeTool(
+  public async executeTool(
     toolName: string,
     rawArguments: string | undefined,
     context: ObdToolContext
-  ): ObdToolExecutionResult {
+  ): Promise<ObdToolExecutionResult> {
     const tool = this.tools.get(toolName);
     if (!tool) {
       return {

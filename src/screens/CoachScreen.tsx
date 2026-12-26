@@ -66,6 +66,7 @@ export function CoachScreen({
 }: CoachScreenProps) {
   const {
     tripSummary,
+    sqlStatus,
     isSpeaking,
     isProcessing,
     isListening,
@@ -241,11 +242,13 @@ export function CoachScreen({
           </Text>
           <Text style={styles.askPrompt}>
             {hasSarvamKey
-              ? '“What is my average speed?”'
+              ? '“What is my average speed or max RPM?”'
               : 'Tap to add your Sarvam API key in Settings'}
           </Text>
           <Text style={styles.askSoon}>
-            Saaras STT + Sarvam LLM · Supports avg speed (past 5 min)
+            {sqlStatus.ready
+              ? `SQLite ready · ${sqlStatus.columnCount} columns · ${sqlStatus.rowCount} rows`
+              : `Calibrating OBD schema (${sqlStatus.bufferedCount}/${sqlStatus.requiredCount} readings)`}
           </Text>
         </View>
       </Pressable>
@@ -258,8 +261,8 @@ export function CoachScreen({
             <View style={styles.qaToolBadge}>
               <Text style={styles.qaToolBadgeText}>
                 {lastVoiceQuery.toolsUsed.length > 0
-                  ? `Tool: ${lastVoiceQuery.toolsUsed[0]}`
-                  : 'Scope guard'}
+                  ? `SQL Tool · ${lastVoiceQuery.toolsUsed[0]}`
+                  : 'Metadata check'}
               </Text>
             </View>
           </View>
@@ -267,6 +270,11 @@ export function CoachScreen({
           <Text style={styles.qaAnswer}>{lastVoiceQuery.spokenAnswer}</Text>
           {lastVoiceQuery.spokenAnswer !== lastVoiceQuery.answerEn ? (
             <Text style={styles.tipEnHint}>EN: {lastVoiceQuery.answerEn}</Text>
+          ) : null}
+          {lastVoiceQuery.executedSql ? (
+            <Text style={styles.qaSqlText} numberOfLines={3}>
+              SQL: {lastVoiceQuery.executedSql}
+            </Text>
           ) : null}
         </View>
       ) : null}
@@ -605,6 +613,16 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.ink,
     lineHeight: 21,
+  },
+  qaSqlText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: COLORS.subtext,
+    backgroundColor: COLORS.surfaceSubtle,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    marginTop: 4,
   },
   micGlyph: {
     fontSize: 26,

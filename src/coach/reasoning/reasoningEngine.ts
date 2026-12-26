@@ -1,6 +1,7 @@
 import type { SarvamAI } from 'sarvamai';
 import { ChatClient } from 'sarvamai/chat';
 import { TextClient } from 'sarvamai/text';
+import { ObdColumnMetadata, obdSqlStore } from '../../storage/obdSqlStore';
 import { WindowSample } from '../monitors/telemetryMetrics';
 import { defaultObdToolRegistry, ObdToolRegistry } from '../tools/obdToolRegistry';
 import { ReasoningAlertInput, ReasoningQueryInput, ReasoningResult } from '../types';
@@ -16,7 +17,8 @@ export interface ReasoningEngine {
   generateDrivingSuggestion(input: ReasoningAlertInput): Promise<ReasoningResult>;
 
   /**
-   * Feature 2: Answer driver voice/text queries using Sarvam Reasoning LLM + modular OBD tools.
+   * Feature 2: Answer any driver voice/text query using ONLY `obd_schema_metadata`
+   * + deterministic SQLite execution via `run_obd_sql_query`.
    */
   answerDriverQuery(input: ReasoningQueryWithSamplesInput): Promise<ReasoningResult>;
 }
@@ -28,21 +30,42 @@ export interface HybridReasoningOptions {
   toolRegistry?: ObdToolRegistry;
 }
 
-const SYSTEM_PROMPT = [
-  'You are the in-car Vehicle OBD Voice Coach powered by Sarvam AI.',
-  'Always reply in clear, concise, natural English (1 to 2 short spoken sentences, no markdown or bullet points) — your response will be translated and spoken aloud to the driver.',
-  'IMPORTANT CAPABILITY SCOPE:',
-  '- Currently, the ONLY supported driver query feature is calculating the vehicle average speed based on the past 5 minutes of OBD readings via the `get_average_speed_last_5_min` tool.',
-  '- If the user asks about average speed (in English, Hindi, Hinglish, or any Indian language), ALWAYS call `get_average_speed_last_5_min` and report the result concisely.',
-  '- If the user asks about ANYTHING ELSE (such as pollution, mileage, fuel efficiency, RPM, coolant, battery, weather, or general questions), do NOT guess or answer it. Politely inform the user that only average speed based on the past 5 minutes of readings is supported currently.',
-].join('\n');
+function buildMetadataSystemPrompt(
+  metadata: ObdColumnMetadata[],
+  rowCount: number,
+  nowEpochMs: number
+): string {
+  const compactSchema = metadata
+    .map(
+      (m) =>
+        `- ${m.column_name} (${m.data_type}${m.unit ? `, ${m.unit}` : ''}): ${m.description}`
+    )
+    .join('\n');
+
+  return [
+    'You are the in-car Vehicle OBD Voice Coach powered by Sarvam AI.',
+    'Always reply in clear, concise, natural English (1 to 2 short spoken sentences, no markdown or bullet points) — your reply will be translated and spoken aloud to the driver.',
+    '',
+    `Current Unix time (now_epoch_ms): ${nowEpochMs}`,
+    `Total rows stored in SQLite table \`obd_readings\`: ${rowCount}`,
+    'Available columns in `obd_readings` (from `obd_schema_metadata`):',
+    compactSchema,
+    '',
+    'RULES:',
+    '1. NEVER invent numbers. To answer any question about the vehicle or trip, write a single read-only SQLite SELECT query against `obd_readings` using ONLY the columns listed above, and call `run_obd_sql_query`.',
+    '2. For time-windowed questions (e.g., "past 5 minutes", "last 10 minutes"), filter using `epoch_ms >= <now_epoch_ms - N*60000>`. If no time window is specified, query all rows or recent rows as appropriate.',
+    '3. Round numeric answers cleanly (e.g., 1 decimal place) and include units (km/h, rpm, °C, V, %, km/l).',
+    '4. If the driver asks about a parameter NOT present in `obd_schema_metadata` (for example tire pressure or oil life when no such column exists), do NOT call the tool or guess — politely tell the driver that their vehicle OBD sensors do not report that parameter.',
+  ].join('\n');
+}
 
 /**
- * Reasoning Layer (100% Sarvam AI Stack: Static Rules + Sarvam Chat LLM with Modular Tool Calling):
+ * Reasoning Layer (100% Sarvam AI Stack: Static Rules + Token-Optimized Text-to-SQL):
  *
  * - Feature 1: Static eco-driving monitor insights localized via `sarvamai/text` (`mayura:v1`).
- * - Feature 2: Driver Q&A powered by `sarvamai/chat` (`sarvam-105b-conversations`) with
- *   modular function calling via `ObdToolRegistry` (same Sarvam API key for STT, Reasoning, Translate, TTS).
+ * - Feature 2: Exposes ONLY `obd_schema_metadata` (never raw rows) to `sarvamai/chat`
+ *   (`sarvam-105b-conversations`), which writes a deterministic SQLite SELECT query executed
+ *   by `run_obd_sql_query`, then speaks the concise result via Bulbul TTS.
  */
 export class HybridReasoningEngine implements ReasoningEngine {
   private sarvamApiKey: string;
@@ -95,23 +118,42 @@ export class HybridReasoningEngine implements ReasoningEngine {
       throw new Error('Sarvam API key is required for Voice Q&A reasoning.');
     }
 
+    const sqlStatus = await obdSqlStore.init();
+    if (!sqlStatus.ready) {
+      const calibratingEn = `I am still calibrating your vehicle sensors. I have ${sqlStatus.bufferedCount} of ${sqlStatus.requiredCount} readings so far. Please ask again in a moment.`;
+      const spokenText =
+        input.languageCode !== 'en-IN' && this.translateWithSarvam && this.textClient
+          ? await this.translateViaSarvam(calibratingEn, input.languageCode)
+          : calibratingEn;
+
+      return {
+        textEn: calibratingEn,
+        spokenText,
+        source: 'static_rule',
+        toolsUsed: [],
+      };
+    }
+
+    const metadata = await obdSqlStore.getMetadata();
+    const systemPrompt = buildMetadataSystemPrompt(metadata, sqlStatus.rowCount, Date.now());
     const model = this.sarvamChatModel as SarvamAI.SarvamModelIds;
     const tools = this.toolRegistry.toSarvamTools();
     const toolsUsed: string[] = [];
+    let executedSql: string | undefined;
 
     const messages: SarvamAI.ChatCompletionRequestMessage[] = [
-      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'system', content: systemPrompt },
       { role: 'user', content: input.queryText },
     ];
 
-    // Turn 1: Let Sarvam Reasoning LLM decide whether to call a registered OBD tool
+    // Turn 1: Sarvam LLM sees ONLY `obd_schema_metadata` and forms a SQLite SELECT query
     const firstResponse = await this.chatClient.completions({
       model,
       messages,
       tools,
       tool_choice: 'auto',
-      temperature: 0.2,
-      max_tokens: 180,
+      temperature: 0.1,
+      max_tokens: 240,
     });
 
     const firstMessage = firstResponse.choices?.[0]?.message;
@@ -119,7 +161,7 @@ export class HybridReasoningEngine implements ReasoningEngine {
 
     let finalAnswerEn = firstMessage?.content?.trim() ?? '';
 
-    // Turn 2: Execute requested modular OBD tools locally and return results to Sarvam LLM
+    // Turn 2: Execute deterministic SQLite query locally and pass compact result back to Sarvam LLM
     if (toolCalls.length > 0) {
       messages.push({
         role: 'assistant',
@@ -130,11 +172,15 @@ export class HybridReasoningEngine implements ReasoningEngine {
       for (const call of toolCalls) {
         const toolName = call.function.name;
         toolsUsed.push(toolName);
-        const result = this.toolRegistry.executeTool(toolName, call.function.arguments, {
+        const result = await this.toolRegistry.executeTool(toolName, call.function.arguments, {
           summary: input.summary,
           windowSamples: input.windowSamples,
           recentReadings: input.recentReadings,
         });
+
+        if (typeof result.data.executedSql === 'string') {
+          executedSql = result.data.executedSql;
+        }
 
         messages.push({
           role: 'tool',
@@ -156,8 +202,7 @@ export class HybridReasoningEngine implements ReasoningEngine {
     }
 
     if (!finalAnswerEn) {
-      finalAnswerEn =
-        'Currently, only average speed based on the past 5 minutes of readings is supported.';
+      finalAnswerEn = 'Sorry, I could not find matching vehicle data for that question.';
     }
 
     // Localize into the selected Indian language before Bulbul TTS
@@ -171,6 +216,7 @@ export class HybridReasoningEngine implements ReasoningEngine {
       spokenText,
       source: 'sarvam_llm',
       toolsUsed,
+      executedSql,
     };
   }
 

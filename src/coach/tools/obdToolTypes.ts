@@ -16,15 +16,18 @@ export interface ObdToolExecutionResult {
 }
 
 /**
- * Modular OBD Tool contract.
- * Add new driver Q&A capabilities (e.g., pollution/fuel trims, mileage, DTCs, idling)
- * by implementing this interface and registering it in `ObdToolRegistry`.
+ * Modular OBD Tool contract (supports sync or async tools, such as SQLite queries).
+ * Add new driver Q&A capabilities by implementing this interface and registering it
+ * in `ObdToolRegistry`.
  */
 export interface ObdToolDefinition {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
-  execute: (args: Record<string, unknown>, context: ObdToolContext) => ObdToolExecutionResult;
+  execute: (
+    args: Record<string, unknown>,
+    context: ObdToolContext
+  ) => Promise<ObdToolExecutionResult> | ObdToolExecutionResult;
 }
 
 export type SarvamToolSchema = SarvamAI.ChatCompletionTool;

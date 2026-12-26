@@ -9,6 +9,7 @@ export type {
   HybridReasoningOptions,
 } from './reasoning/reasoningEngine';
 export { ObdToolRegistry, defaultObdToolRegistry } from './tools/obdToolRegistry';
+export { sqlQueryTool } from './tools/sqlQueryTool';
 export { averageSpeedTool } from './tools/averageSpeedTool';
 export type {
   ObdToolContext,

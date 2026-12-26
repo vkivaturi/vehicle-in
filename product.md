@@ -79,10 +79,10 @@ To turn raw real-time OBD-II telemetry into immediate fuel savings and hands-fre
    - Continuously analyzes live OBD-II telemetry (RPM, speed, throttle position, engine load, MAF air flow, coolant temp, fuel trims, and idling duration) over a **rolling 5-minute window**.
    - Evaluates **user-configurable Monitor Rules** locally on schedule (default every 1 minute, zero cloud cost) to detect harsh acceleration, high-RPM late upshifting, excessive stationary idling, engine overheating, and rich fuel trims, estimating fuel/cost impact (₹).
    - Speaks concise, actionable coaching suggestions on demand (when the driver taps **Play tip** or a tip's Play button) in **11 Indian languages** (`en-IN`, `hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, `mr-IN`, `bn-IN`, `od-IN`, `gu-IN`, `ml-IN`, `pa-IN`) via **Sarvam Translate (`mayura:v1`)** + **Sarvam Bulbul TTS (`bulbul:v3`)**.
-2. **Hold-to-Ask Conversational Vehicle Insights Q&A (100% Sarvam AI Stack)**
-   - Drivers press and hold **Hold to ask** in the Coach tab to ask voice questions in any Indian language or English.
-   - **Sarvam Saaras STT (`saaras:v4`)** transcribes the driver's speech, **Sarvam Chat LLM (`sarvam-105b-conversations`)** reasons over the question using a **modular OBD Tool Registry**, and **Sarvam Translate + Bulbul TTS** speaks the answer back over speakers / car Bluetooth — all powered by a **single Sarvam API key**.
-   - **Initial Tool:** `get_average_speed_last_5_min` (calculates average, min, and max speed over the past 5 minutes of OBD readings). For unsupported queries, the assistant informs the driver that only average speed is currently supported; additional modular tools (pollution/fuel trims, mileage, idling, DTCs) plug into the same registry.
+2. **Hold-to-Ask Conversational Vehicle Insights Q&A (Dynamic SQLite + Text-to-SQL on 100% Sarvam AI)**
+   - Buffers the first **5 OBD readings** from the connected vehicle to automatically discover all vehicle-supported PIDs, then dynamically builds two local SQLite tables (`expo-sqlite`): **`obd_readings`** (data) and **`obd_schema_metadata`** (column catalog, units, and descriptions).
+   - Drivers press and hold **Hold to ask** in the Coach tab to ask any question about their vehicle or trip in Indian languages or English (average speed, max RPM, coolant temp, fuel trims/emissions, battery voltage, idling, fault codes, etc.).
+   - **Token-Optimized & Deterministic:** **Sarvam Saaras STT (`saaras:v4`)** transcribes speech; **Sarvam Chat LLM (`sarvam-105b-conversations`)** sees **only `obd_schema_metadata`** (never raw rows), forms a read-only SQLite `SELECT` query, executes it deterministically via **`run_obd_sql_query`**, and speaks the concise result back via **Sarvam Translate (`mayura:v1`)** + **Bulbul TTS (`bulbul:v3`)** — all powered by a **single Sarvam API key**.
 
 ### 5.2 Layered Application Architecture
 
