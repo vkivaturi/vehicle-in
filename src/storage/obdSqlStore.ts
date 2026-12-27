@@ -118,6 +118,16 @@ const KNOWN_PID_COLUMNS: Record<
     description: 'Outside ambient air temperature in degrees Celsius.',
     defaultType: 'REAL',
   },
+  '31': {
+    column: 'distance_since_dtc_clear_km',
+    description: 'Distance traveled since diagnostic trouble codes were cleared, in kilometers (km).',
+    defaultType: 'REAL',
+  },
+  A6: {
+    column: 'odometer_km',
+    description: 'Vehicle total odometer reading in kilometers (km) from SAE J1979 PID 01A6.',
+    defaultType: 'REAL',
+  },
 };
 
 const CORE_COLUMNS: ObdColumnMetadata[] = [

@@ -216,6 +216,14 @@ export const MODE01_PIDS: Record<string, PidDefinition> = {
     unit: 'L/h',
     decode: (b) => (b.length >= 2 ? round2((256 * b[0] + b[1]) / 20) : null),
   },
+  A6: {
+    name: 'Odometer',
+    unit: 'km',
+    decode: (b) =>
+      b.length >= 4
+        ? Math.round(((b[0] * 16777216 + b[1] * 65536 + b[2] * 256 + b[3]) / 10) * 10) / 10
+        : null,
+  },
 };
 
 export const PID_SUPPORT_GROUPS = ['00', '20', '40', '60', '80', 'A0', 'C0'] as const;
