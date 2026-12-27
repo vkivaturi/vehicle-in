@@ -184,6 +184,17 @@ function NavTabIcon({ tab, active }: { tab: MainTab; active: boolean }) {
     );
   }
 
+  if (tab === 'map') {
+    return (
+      <View style={styles.iconBox}>
+        <View style={[styles.mapPinHead, { borderColor: color, borderWidth: stroke }]}>
+          <View style={[styles.mapPinInnerDot, { backgroundColor: color }]} />
+        </View>
+        <View style={[styles.mapPinTip, { backgroundColor: color }]} />
+      </View>
+    );
+  }
+
   if (tab === 'readings') {
     return (
       <View style={styles.iconBox}>
@@ -250,6 +261,7 @@ export function BottomTabBar({
 }) {
   const tabs: { id: MainTab; label: string }[] = [
     { id: 'drive', label: 'Drive' },
+    { id: 'map', label: 'Map' },
     { id: 'readings', label: 'Readings' },
     { id: 'coach', label: 'Coach' },
     { id: 'settings', label: 'Settings' },
@@ -442,6 +454,25 @@ const styles = StyleSheet.create({
     width: 4,
     height: 4,
     borderRadius: 2,
+  },
+  mapPinHead: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mapPinInnerDot: {
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+  },
+  mapPinTip: {
+    width: 3,
+    height: 4,
+    borderBottomLeftRadius: 2,
+    borderBottomRightRadius: 2,
+    marginTop: -1,
   },
   readingsStack: {
     width: 16,

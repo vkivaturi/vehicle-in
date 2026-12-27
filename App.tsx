@@ -26,6 +26,7 @@ import { bleObdClient, generateSimulatedDump } from './src/obd/bleObdClient';
 import { BULBUL_SPEAKERS, CoachScreen } from './src/screens/CoachScreen';
 import { DebuggerScreen } from './src/screens/DebuggerScreen';
 import { DriveScreen } from './src/screens/DriveScreen';
+import { MapScreen } from './src/screens/MapScreen';
 import { MonitorRulesScreen } from './src/screens/MonitorRulesScreen';
 import { ReadingDetailScreen } from './src/screens/ReadingDetailScreen';
 import { ReadingsScreen } from './src/screens/ReadingsScreen';
@@ -609,6 +610,10 @@ export default function App() {
     coachOrchestrator.playLatestTip().catch(() => {});
   }, []);
 
+  const handleToggleProactiveVoice = useCallback((enabled: boolean) => {
+    coachOrchestrator.updateConfig({ proactiveGeoVoiceEnabled: enabled });
+  }, []);
+
   const hasSarvamKey = sarvamApiKey.trim().length > 0;
   const latestReading = recentReadings[0] ?? null;
   const tipFrequencyLabel =
@@ -663,6 +668,17 @@ export default function App() {
                   onPlayTip={handlePlayTip}
                   onCycleLanguage={handleCycleLanguage}
                   onOpenCoachTab={() => setActiveTab('coach')}
+                />
+              ) : null}
+
+              {activeTab === 'map' ? (
+                <MapScreen
+                  currentLocation={currentLocation}
+                  coachSnapshot={coachSnapshot}
+                  isDemoMode={connectionState === 'simulated'}
+                  hasSarvamKey={hasSarvamKey}
+                  onToggleProactiveVoice={handleToggleProactiveVoice}
+                  onOpenSettingsForKey={() => setActiveTab('settings')}
                 />
               ) : null}
 

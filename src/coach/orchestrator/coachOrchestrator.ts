@@ -1,3 +1,4 @@
+import { geoHotspotStore, ProximityAlertEvent } from '../../map/geoHotspotStore';
 import { obdSqlStore, SqlStoreStatus } from '../../storage/obdSqlStore';
 import { ObdReadingDump } from '../../types/obd';
 import { StaticRulesMonitor } from '../monitors/staticRulesMonitor';
@@ -47,6 +48,8 @@ export class CoachOrchestrator {
   private recentReadings: ObdReadingDump[] = [];
   private localInsights: ScheduledAnnouncement[] = [];
   private lastVoiceQuery: VoiceQueryTurn | null = null;
+  private activeProximityAlert: ProximityAlertEvent | null = null;
+  private proximityAlertHistory: ProximityAlertEvent[] = [];
   private sqlStatus: SqlStoreStatus = obdSqlStore.getStatus();
   private isProcessing = false;
   private isListening = false;
@@ -166,6 +169,7 @@ export class CoachOrchestrator {
   public async initSqlStore(): Promise<void> {
     try {
       this.sqlStatus = await obdSqlStore.init();
+      await geoHotspotStore.init();
       this.emitState();
     } catch (err) {
       console.warn('Failed to initialize SQLite OBD store:', err);
@@ -198,6 +202,59 @@ export class CoachOrchestrator {
       this.sqlStatus = await obdSqlStore.ingestReading(dump);
     } catch (err) {
       console.warn('SQLite OBD ingest failed:', err);
+    }
+
+    // Geotag alerts / Idling Zones and check geofence proximity when GPS is available
+    if (dump.location) {
+      const { latitude, longitude } = dump.location;
+      const now = dump.epochMs;
+      const samples = this.tracker.getWindowSamples(now);
+      const summary = this.tracker.getSummary(rules, now);
+
+      // 1. Record Idling Zone cluster if stationary idling crossed threshold
+      const idleRule = rules.find((r) => r.id === 'excessive_idling');
+      if (idleRule?.enabled && summary.continuousIdleSeconds >= idleRule.threshold) {
+        geoHotspotStore
+          .recordHotspot({
+            ruleId: 'excessive_idling',
+            kind: 'idling_zone',
+            title: 'Signal Idling Zone',
+            message: `Idled ${summary.continuousIdleSeconds}s at this junction. Switch off engine at long signals.`,
+            latitude,
+            longitude,
+            estimatedWasteInr: Math.max(2, summary.estimatedFuelWastedInr),
+            idleSeconds: summary.continuousIdleSeconds,
+          })
+          .catch(() => {});
+      }
+
+      // 2. Record other high-priority driving alerts as geotagged hotspots
+      const alerts = this.monitor.evaluateWindow(summary, samples);
+      const topAlert = alerts.find(
+        (a) =>
+          a.ruleId === 'high_rpm_late_shift' ||
+          a.ruleId === 'harsh_acceleration' ||
+          a.ruleId === 'engine_overheating'
+      );
+      if (topAlert) {
+        geoHotspotStore
+          .recordHotspot({
+            ruleId: topAlert.ruleId,
+            kind: 'alert',
+            title: topAlert.title,
+            message: topAlert.message,
+            latitude,
+            longitude,
+            estimatedWasteInr: topAlert.estimatedImpactInr ?? 2,
+          })
+          .catch(() => {});
+      }
+
+      // 3. Proactive geofence proximity check (alerts when approaching a past hotspot)
+      const proximity = geoHotspotStore.checkProximity(latitude, longitude);
+      if (proximity) {
+        this.handleProximityAlert(proximity).catch(() => {});
+      }
     }
 
     this.emitState();
@@ -375,6 +432,91 @@ export class CoachOrchestrator {
     }
   }
 
+  /**
+   * Handles a proactive geofence proximity event: displays the on-screen banner
+   * and (if `proactiveGeoVoiceEnabled` + Sarvam API key are active) speaks a cached
+   * Sarvam Bulbul voice nudge in the user's selected Indian language.
+   */
+  public async handleProximityAlert(
+    event: ProximityAlertEvent,
+    forceSpeak = false
+  ): Promise<void> {
+    // Always record & display the English recommendation immediately (zero API cost)
+    this.activeProximityAlert = event;
+    this.proximityAlertHistory = [event, ...this.proximityAlertHistory].slice(0, 25);
+    this.emitState();
+
+    // Only voice playback is gated by the Auto voice toggle
+    const shouldSpeak =
+      (forceSpeak || this.config.proactiveGeoVoiceEnabled) &&
+      this.config.sarvamApiKey.trim().length > 0;
+
+    if (!shouldSpeak) {
+      return;
+    }
+
+    await this.speakGeoInsight(
+      event.spokenMessage,
+      `${event.hotspot.id}_${this.config.languageCode}_${this.config.speaker}`
+    );
+  }
+
+  public clearProximityHistory(): void {
+    this.activeProximityAlert = null;
+    this.proximityAlertHistory = [];
+    this.emitState();
+  }
+
+  public dismissProximityAlert(): void {
+    this.activeProximityAlert = null;
+    this.emitState();
+  }
+
+  /**
+   * Speaks a map hotspot or route-segment insight via Sarvam Translate + Bulbul TTS
+   * (uses local WAV cache when `cacheKey` is provided to avoid repeat cloud spend).
+   */
+  public async speakGeoInsight(textEn: string, cacheKey?: string): Promise<void> {
+    this.isProcessing = true;
+    this.lastError = null;
+    this.emitState();
+
+    try {
+      const rules = this.monitor.getRules();
+      const result = await this.reasoning.generateDrivingSuggestion({
+        alert: {
+          id: `geo-speak-${Date.now()}`,
+          ruleId: 'eco_driving_positive',
+          priority: 'high',
+          title: 'Map Voice Insight',
+          message: textEn,
+          timestampMs: Date.now(),
+          metricsSnapshot: {},
+        },
+        summary: this.tracker.getSummary(rules),
+        languageCode: this.config.languageCode,
+      });
+
+      const ttsReq = {
+        text: result.spokenText,
+        languageCode: this.config.languageCode,
+        speaker: this.config.speaker,
+        model: this.config.ttsModel,
+      };
+
+      if (cacheKey) {
+        await this.tts.speakCached(cacheKey, ttsReq);
+      } else {
+        await this.tts.speak(ttsReq);
+      }
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : 'Failed to speak map insight';
+    } finally {
+      this.isProcessing = false;
+      this.emitState();
+    }
+  }
+
   public stopSpeaking(): void {
     this.scheduler.clearQueue();
     this.tts.stop();
@@ -404,6 +546,7 @@ export class CoachOrchestrator {
 
     return {
       enabled: this.config.enabled,
+      proactiveGeoVoiceEnabled: this.config.proactiveGeoVoiceEnabled,
       isSpeaking: sched.isSpeaking,
       isProcessing: this.isProcessing,
       isListening: this.isListening,
@@ -413,6 +556,8 @@ export class CoachOrchestrator {
       monitorRules: rules,
       recentAnnouncements: combined,
       lastVoiceQuery: this.lastVoiceQuery,
+      activeProximityAlert: this.activeProximityAlert,
+      proximityAlertHistory: [...this.proximityAlertHistory],
       lastError: this.lastError,
       lastSpokenAtMs: sched.lastSpokenAtMs,
     };

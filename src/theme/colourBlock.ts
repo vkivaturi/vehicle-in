@@ -49,4 +49,4 @@ export const RADII = {
   pill: 9999,
 } as const;
 
-export type MainTab = 'drive' | 'readings' | 'coach' | 'settings';
+export type MainTab = 'drive' | 'map' | 'readings' | 'coach' | 'settings';

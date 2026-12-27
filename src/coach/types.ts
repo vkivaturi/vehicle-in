@@ -1,3 +1,4 @@
+import { ProximityAlertEvent } from '../map/geoHotspotStore';
 import { SqlStoreStatus } from '../storage/obdSqlStore';
 import { ObdReadingDump } from '../types/obd';
 
@@ -297,10 +298,13 @@ export interface CoachConfig {
   fuelPriceInrPerLiter: number;
   /** Whether to translate/localize alerts via Sarvam when language !== en-IN */
   translateAlertsWithSarvam: boolean;
+  /** Whether to automatically speak cached Sarvam voice alerts when approaching a saved hotspot */
+  proactiveGeoVoiceEnabled: boolean;
 }
 
 export interface CoachStateSnapshot {
   enabled: boolean;
+  proactiveGeoVoiceEnabled: boolean;
   isSpeaking: boolean;
   isProcessing: boolean;
   isListening: boolean;
@@ -310,6 +314,8 @@ export interface CoachStateSnapshot {
   monitorRules: MonitorRuleConfig[];
   recentAnnouncements: ScheduledAnnouncement[];
   lastVoiceQuery: VoiceQueryTurn | null;
+  activeProximityAlert: ProximityAlertEvent | null;
+  proximityAlertHistory: ProximityAlertEvent[];
   lastError: string | null;
   lastSpokenAtMs: number | null;
 }
@@ -327,4 +333,5 @@ export const DEFAULT_COACH_CONFIG: CoachConfig = {
   perRuleCooldownSec: 60,
   fuelPriceInrPerLiter: 102,
   translateAlertsWithSarvam: true,
+  proactiveGeoVoiceEnabled: false,
 };

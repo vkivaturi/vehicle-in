@@ -1,5 +1,6 @@
 import * as SQLite from 'expo-sqlite';
 import { debugLogger } from '../debug/debugLogger';
+import { RoutePoint } from '../map/geoHotspotStore';
 import { ObdPidReading, ObdReadingDump } from '../types/obd';
 
 export const SCHEMA_CALIBRATION_READINGS = 5;
@@ -492,6 +493,75 @@ export class ObdSqlStore {
     this.rowCount = 0;
     this.initialized = true;
     return this.getStatus();
+  }
+
+  /**
+   * Returns recent GPS-tagged readings from `obd_readings` with computed instantaneous km/L
+   * for rendering the color-coded fuel efficiency route polyline on OpenStreetMap.
+   */
+  public async getRoutePoints(limit = 200): Promise<RoutePoint[]> {
+    await this.init();
+    if (!this.schemaReady) {
+      return [];
+    }
+
+    const colSet = new Set(this.columns.map((c) => c.column_name));
+    if (!colSet.has('latitude') || !colSet.has('longitude')) {
+      return [];
+    }
+
+    const speedExpr = colSet.has('vehicle_speed_kmh') ? 'vehicle_speed_kmh' : 'NULL';
+    const rpmExpr = colSet.has('engine_rpm') ? 'engine_rpm' : 'NULL';
+    const mafExpr = colSet.has('maf_air_flow_gs') ? 'maf_air_flow_gs' : 'NULL';
+    const throttleExpr = colSet.has('throttle_position_pct') ? 'throttle_position_pct' : 'NULL';
+
+    try {
+      const db = await this.getDb();
+      const rows = await db.getAllAsync<{
+        epoch_ms: number;
+        latitude: number;
+        longitude: number;
+        speed: number | null;
+        rpm: number | null;
+        maf: number | null;
+        throttle: number | null;
+      }>(
+        `SELECT epoch_ms, latitude, longitude,
+                ${speedExpr} as speed,
+                ${rpmExpr} as rpm,
+                ${mafExpr} as maf,
+                ${throttleExpr} as throttle
+         FROM obd_readings
+         WHERE latitude IS NOT NULL AND longitude IS NOT NULL
+         ORDER BY epoch_ms DESC
+         LIMIT ?`,
+        limit
+      );
+
+      return rows
+        .reverse()
+        .map((r) => {
+          let kmpl: number | null = null;
+          if (r.maf !== null && r.maf > 0 && r.speed !== null && r.speed >= 3) {
+            const fuelLph = (r.maf * 3600) / (14.7 * 745);
+            if (fuelLph > 0.05) {
+              kmpl = Math.round(Math.min(45, Math.max(1, r.speed / fuelLph)) * 10) / 10;
+            }
+          }
+          return {
+            epochMs: r.epoch_ms,
+            latitude: r.latitude,
+            longitude: r.longitude,
+            speedKmh: r.speed,
+            rpm: r.rpm,
+            mafGs: r.maf,
+            throttlePct: r.throttle,
+            kmpl,
+          };
+        });
+    } catch {
+      return [];
+    }
   }
 
   private async buildSchemaAndInsertBatch(batch: ObdReadingDump[]): Promise<void> {

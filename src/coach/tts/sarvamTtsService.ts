@@ -10,6 +10,7 @@ export interface TtsService {
   updateConfig(options: { apiKey?: string; backgroundAudioEnabled?: boolean }): void;
   synthesize(request: TtsSynthesisRequest): Promise<TtsSynthesisResult>;
   speak(request: TtsSynthesisRequest): Promise<TtsSynthesisResult>;
+  speakCached(cacheKey: string, request: TtsSynthesisRequest): Promise<void>;
   stop(): void;
 }
 
@@ -135,6 +136,26 @@ export class SarvamTtsService implements TtsService {
     const result = await this.synthesize(request);
     await this.playAudioFile(result.localFileUri);
     return result;
+  }
+
+  /**
+   * Speaks using a persistent cache file keyed by `cacheKey` (e.g., hotspotId + language).
+   * Repeat visits to the same daily-commute hotspot replay cached WAV audio at zero Sarvam API cost.
+   */
+  public async speakCached(cacheKey: string, request: TtsSynthesisRequest): Promise<void> {
+    const safeKey = cacheKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    const cacheFile = new File(Paths.cache, `sarvam-geo-${safeKey}.wav`);
+
+    if (cacheFile.exists && cacheFile.size > 100) {
+      debugLogger.log('info', 'sarvam', 'Bulbul TTS cache hit (₹0 API cost)', safeKey);
+      await this.playAudioFile(cacheFile.uri);
+      return;
+    }
+
+    const result = await this.synthesize(request);
+    const wavBytes = new Uint8Array(Buffer.from(result.audioBase64, 'base64'));
+    await cacheFile.write(wavBytes);
+    await this.playAudioFile(cacheFile.uri);
   }
 
   public stop(): void {
