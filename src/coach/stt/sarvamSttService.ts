@@ -1,4 +1,5 @@
 import { File, UploadType } from 'expo-file-system';
+import { debugLogger } from '../../debug/debugLogger';
 import { SttTranscriptionRequest, SttTranscriptionResult } from '../types';
 
 export interface SttService {
@@ -42,25 +43,42 @@ export class SarvamSttService implements SttService {
 
     const startMs = Date.now();
     const audioFile = new File(request.audioFileUri);
+    debugLogger.log('info', 'sarvam', 'Saaras STT upload started', `${(audioFile.size / 1024).toFixed(1)} KB audio/mp4`);
 
-    const uploadResult = await audioFile.upload(SARVAM_STT_URL, {
-      httpMethod: 'POST',
-      uploadType: UploadType.MULTIPART,
-      fieldName: 'file',
-      mimeType: 'audio/mp4',
-      headers: {
-        'api-subscription-key': trimmedKey,
-      },
-      parameters: {
-        model: 'saaras:v4',
-        mode: request.mode ?? 'codemix',
-        language_code:
-          request.languageCode && request.languageCode !== 'unknown'
-            ? request.languageCode
-            : 'unknown',
-      },
-    });
+    let uploadResult;
+    try {
+      uploadResult = await audioFile.upload(SARVAM_STT_URL, {
+        httpMethod: 'POST',
+        uploadType: UploadType.MULTIPART,
+        fieldName: 'file',
+        mimeType: 'audio/mp4',
+        headers: {
+          'api-subscription-key': trimmedKey,
+        },
+        parameters: {
+          model: 'saaras:v4',
+          mode: request.mode ?? 'codemix',
+          language_code:
+            request.languageCode && request.languageCode !== 'unknown'
+              ? request.languageCode
+              : 'unknown',
+        },
+      });
+    } catch (err) {
+      const latencyMs = Date.now() - startMs;
+      const errMsg = err instanceof Error ? err.message : 'Network upload error';
+      debugLogger.updateHealth('sarvam_stt', {
+        status: 'error',
+        summary: errMsg,
+        latencyMs,
+        error: errMsg,
+        isError: true,
+      });
+      debugLogger.log('error', 'sarvam', 'Saaras STT network error', `${errMsg} (${latencyMs} ms)`);
+      throw err;
+    }
 
+    const latencyMs = Date.now() - startMs;
     let data: SarvamSttResponseBody = {};
     if (uploadResult.body?.trim()) {
       try {
@@ -75,15 +93,36 @@ export class SarvamSttService implements SttService {
         data.error?.message ||
         data.message ||
         (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail ?? ''));
-      throw new Error(
-        `Sarvam STT failed (HTTP ${uploadResult.status}): ${detail || 'Unknown error'}`
-      );
+      const errMsg = `Sarvam STT failed (HTTP ${uploadResult.status}): ${detail || 'Unknown error'}`;
+      debugLogger.updateHealth('sarvam_stt', {
+        status: 'error',
+        summary: errMsg,
+        latencyMs,
+        error: errMsg,
+        isError: true,
+      });
+      debugLogger.log('error', 'sarvam', `Saaras STT HTTP ${uploadResult.status}`, detail || 'Unknown error');
+      throw new Error(errMsg);
     }
 
+    const transcript = data.transcript?.trim() ?? '';
+    debugLogger.updateHealth('sarvam_stt', {
+      status: latencyMs > 5000 ? 'degraded' : 'healthy',
+      summary: `Transcribed (${data.language_code ?? 'auto'}) in ${latencyMs} ms`,
+      latencyMs,
+      isSuccess: true,
+    });
+    debugLogger.log(
+      latencyMs > 5000 ? 'warn' : 'info',
+      'sarvam',
+      `Saaras STT OK (${latencyMs} ms)`,
+      transcript ? `"${transcript.slice(0, 80)}"` : 'Empty transcript'
+    );
+
     return {
-      transcript: data.transcript?.trim() ?? '',
+      transcript,
       detectedLanguageCode: data.language_code ?? undefined,
-      latencyMs: Date.now() - startMs,
+      latencyMs,
     };
   }
 }

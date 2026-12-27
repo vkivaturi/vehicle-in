@@ -12,6 +12,7 @@ import {
   TIP_FREQUENCY_OPTIONS,
 } from './src/coach';
 import { BottomTabBar } from './src/components/ColourBlockPrimitives';
+import { debugLogger } from './src/debug/debugLogger';
 import {
   disableBackgroundTracking,
   enableBackgroundTracking,
@@ -23,6 +24,7 @@ import {
 } from './src/location/locationTracker';
 import { bleObdClient, generateSimulatedDump } from './src/obd/bleObdClient';
 import { BULBUL_SPEAKERS, CoachScreen } from './src/screens/CoachScreen';
+import { DebuggerScreen } from './src/screens/DebuggerScreen';
 import { DriveScreen } from './src/screens/DriveScreen';
 import { MonitorRulesScreen } from './src/screens/MonitorRulesScreen';
 import { ReadingDetailScreen } from './src/screens/ReadingDetailScreen';
@@ -55,10 +57,11 @@ type ConnectionState = 'disconnected' | 'scanning' | 'connecting' | 'connected' 
 export default function App() {
   const bleAvailable = bleObdClient.isBleAvailable();
 
-  // Navigation state (4 tabs + Reading Detail / Monitor Rules sub-pages)
+  // Navigation state (4 tabs + Reading Detail / Monitor Rules / Debugger sub-pages)
   const [activeTab, setActiveTab] = useState<MainTab>('drive');
   const [detailReading, setDetailReading] = useState<ObdReadingDump | null>(null);
   const [showMonitorRules, setShowMonitorRules] = useState<boolean>(false);
+  const [showDebugger, setShowDebugger] = useState<boolean>(false);
 
   // OBD & BLE state
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
@@ -130,9 +133,10 @@ export default function App() {
     });
   }, [sarvamApiKey, coachLanguage, coachSpeaker, tipFrequencySec]);
 
-  // Startup: subscribe to coach, init SQLite store, load persisted settings & readings, start foreground GPS
+  // Startup: subscribe to coach, init SQLite & debug logger, load persisted settings & readings, start foreground GPS
   useEffect(() => {
     const unsubscribeCoach = coachOrchestrator.subscribe(setCoachSnapshot);
+    debugLogger.init().catch(() => {});
     coachOrchestrator.initSqlStore().catch(() => {});
 
     loadCoachSettings()
@@ -260,10 +264,48 @@ export default function App() {
         console.warn('Voice coach processing failed:', coachErr);
       });
 
+      const pidEntries = Object.values(dump.pids);
+      const validPids = pidEntries.filter(
+        (p) => p.value !== null && p.value !== undefined && p.value !== ''
+      ).length;
+      if (validPids === 0 && pidEntries.length > 0) {
+        debugLogger.updateHealth('obd_data', {
+          status: 'degraded',
+          summary: `0/${pidEntries.length} valid PIDs (ECU sleeping or SEARCHING)`,
+          latencyMs: dump.durationMs,
+        });
+        debugLogger.log(
+          'warn',
+          'obd',
+          `OBD dump returned 0/${pidEntries.length} valid PIDs`,
+          `Protocol: ${dump.adapterInfo.protocol ?? '--'} · ${dump.durationMs} ms`
+        );
+      } else {
+        debugLogger.updateHealth('obd_data', {
+          status: dump.durationMs > 6000 ? 'degraded' : 'healthy',
+          summary: `${validPids}/${pidEntries.length} PIDs · ${dump.durationMs} ms${mode === 'simulated' ? ' (Demo)' : ''}`,
+          latencyMs: dump.durationMs,
+          isSuccess: true,
+        });
+        debugLogger.log(
+          'info',
+          'obd',
+          `OBD dump OK (${validPids}/${pidEntries.length} PIDs, ${dump.durationMs} ms)`,
+          `Speed: ${dump.pids['0D']?.value ?? '--'} km/h · RPM: ${dump.pids['0C']?.value ?? '--'}`
+        );
+      }
+
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to read OBD data';
       setErrorMessage(msg);
+      debugLogger.updateHealth('obd_data', {
+        status: 'error',
+        summary: msg,
+        error: msg,
+        isError: true,
+      });
+      debugLogger.log('error', 'obd', 'OBD dump failed', msg);
       return false;
     } finally {
       setIsTakingReading(false);
@@ -350,6 +392,11 @@ export default function App() {
 
     setDevices([]);
     setConnectionState('scanning');
+    debugLogger.updateHealth('ble_scanner', {
+      status: 'degraded',
+      summary: 'Scanning for BLE OBD-II adapters...',
+    });
+    debugLogger.log('info', 'ble', 'BLE scan started');
 
     bleObdClient.startScan(
       (device) => {
@@ -366,6 +413,13 @@ export default function App() {
       (errMsg) => {
         setErrorMessage(errMsg);
         setConnectionState('disconnected');
+        debugLogger.updateHealth('ble_scanner', {
+          status: 'error',
+          summary: errMsg,
+          error: errMsg,
+          isError: true,
+        });
+        debugLogger.log('error', 'ble', 'BLE scan error', errMsg);
       }
     );
   }, [bleAvailable]);
@@ -382,11 +436,34 @@ export default function App() {
       const label = device.name || device.localName || device.id;
 
       try {
+        const connectStartMs = Date.now();
+        debugLogger.log('info', 'ble', `Connecting to ${label}`, device.id);
         const result = await bleObdClient.connect(device.id, () => {
           stopLoggingLoop();
           setConnectionState('disconnected');
           setConnectedDeviceName(null);
+          debugLogger.updateHealth('ble_scanner', {
+            status: 'error',
+            summary: `${label} disconnected unexpectedly`,
+            error: 'BLE peripheral disconnected',
+            isError: true,
+          });
+          debugLogger.log('warn', 'ble', `BLE adapter disconnected (${label})`);
         });
+
+        const connectLatencyMs = Date.now() - connectStartMs;
+        debugLogger.updateHealth('ble_scanner', {
+          status: 'healthy',
+          summary: `${label} · ${result.profileName} (${result.supportedPids.length} PIDs)`,
+          latencyMs: connectLatencyMs,
+          isSuccess: true,
+        });
+        debugLogger.log(
+          'info',
+          'ble',
+          `Connected to ${label} (${connectLatencyMs} ms)`,
+          `Profile: ${result.profileName} · Protocol: ${result.adapterInfo.protocol ?? '--'}`
+        );
 
         setConnectedDeviceName(label);
         setAdapterInfo(result.adapterInfo);
@@ -397,6 +474,13 @@ export default function App() {
         const msg = err instanceof Error ? err.message : 'Connection failed';
         setErrorMessage(msg);
         setConnectionState('disconnected');
+        debugLogger.updateHealth('ble_scanner', {
+          status: 'error',
+          summary: msg,
+          error: msg,
+          isError: true,
+        });
+        debugLogger.log('error', 'ble', `Failed to connect to ${label}`, msg);
       }
     },
     [startLoggingLoop, stopLoggingLoop]
@@ -549,6 +633,8 @@ export default function App() {
             onUpdateRule={handleUpdateMonitorRule}
             onResetDefaults={handleResetMonitorRules}
           />
+        ) : showDebugger ? (
+          <DebuggerScreen onBack={() => setShowDebugger(false)} />
         ) : (
           <>
             <View style={styles.screenBody}>
@@ -635,6 +721,7 @@ export default function App() {
                   onCycleLanguage={handleCycleLanguage}
                   onClearStorage={handleClearStorage}
                   onToggleDemoMode={handleToggleDemoMode}
+                  onOpenDebugger={() => setShowDebugger(true)}
                 />
               ) : null}
             </View>
@@ -644,6 +731,7 @@ export default function App() {
               onSelectTab={(tab) => {
                 setDetailReading(null);
                 setShowMonitorRules(false);
+                setShowDebugger(false);
                 setActiveTab(tab);
               }}
               readingsBadge={recentReadings.length}

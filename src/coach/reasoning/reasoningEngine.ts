@@ -1,6 +1,7 @@
 import type { SarvamAI } from 'sarvamai';
 import { ChatClient } from 'sarvamai/chat';
 import { TextClient } from 'sarvamai/text';
+import { debugLogger } from '../../debug/debugLogger';
 import { ObdColumnMetadata, obdSqlStore } from '../../storage/obdSqlStore';
 import { WindowSample } from '../monitors/telemetryMetrics';
 import { defaultObdToolRegistry, ObdToolRegistry } from '../tools/obdToolRegistry';
@@ -146,15 +147,33 @@ export class HybridReasoningEngine implements ReasoningEngine {
       { role: 'user', content: input.queryText },
     ];
 
-    // Turn 1: Sarvam LLM sees ONLY `obd_schema_metadata` and forms a SQLite SELECT query
-    const firstResponse = await this.chatClient.completions({
-      model,
-      messages,
-      tools,
-      tool_choice: 'auto',
-      temperature: 0.1,
-      max_tokens: 240,
-    });
+    const reasoningStartMs = Date.now();
+    debugLogger.log('info', 'sarvam', `Sarvam LLM query (${model})`, `"${input.queryText.slice(0, 80)}"`);
+
+    let firstResponse;
+    try {
+      // Turn 1: Sarvam LLM sees ONLY `obd_schema_metadata` and forms a SQLite SELECT query
+      firstResponse = await this.chatClient.completions({
+        model,
+        messages,
+        tools,
+        tool_choice: 'auto',
+        temperature: 0.1,
+        max_tokens: 240,
+      });
+    } catch (err) {
+      const latencyMs = Date.now() - reasoningStartMs;
+      const errMsg = err instanceof Error ? err.message : 'Sarvam Chat LLM failed';
+      debugLogger.updateHealth('sarvam_reasoning', {
+        status: 'error',
+        summary: errMsg,
+        latencyMs,
+        error: errMsg,
+        isError: true,
+      });
+      debugLogger.log('error', 'sarvam', 'Sarvam Reasoning Turn 1 failed', `${errMsg} (${latencyMs} ms)`);
+      throw err;
+    }
 
     const firstMessage = firstResponse.choices?.[0]?.message;
     const toolCalls = firstMessage?.tool_calls ?? [];
@@ -189,17 +208,45 @@ export class HybridReasoningEngine implements ReasoningEngine {
         });
       }
 
-      const secondResponse = await this.chatClient.completions({
-        model,
-        messages,
-        tools,
-        tool_choice: 'none',
-        temperature: 0.2,
-        max_tokens: 180,
-      });
+      try {
+        const secondResponse = await this.chatClient.completions({
+          model,
+          messages,
+          tools,
+          tool_choice: 'none',
+          temperature: 0.2,
+          max_tokens: 180,
+        });
 
-      finalAnswerEn = secondResponse.choices?.[0]?.message?.content?.trim() ?? finalAnswerEn;
+        finalAnswerEn = secondResponse.choices?.[0]?.message?.content?.trim() ?? finalAnswerEn;
+      } catch (err) {
+        const latencyMs = Date.now() - reasoningStartMs;
+        const errMsg = err instanceof Error ? err.message : 'Sarvam Chat LLM Turn 2 failed';
+        debugLogger.updateHealth('sarvam_reasoning', {
+          status: 'error',
+          summary: errMsg,
+          latencyMs,
+          error: errMsg,
+          isError: true,
+        });
+        debugLogger.log('error', 'sarvam', 'Sarvam Reasoning Turn 2 failed', `${errMsg} (${latencyMs} ms)`);
+        throw err;
+      }
     }
+
+    const reasoningLatencyMs = Date.now() - reasoningStartMs;
+    debugLogger.updateHealth('sarvam_reasoning', {
+      status: reasoningLatencyMs > 8000 ? 'degraded' : 'healthy',
+      summary: `${toolsUsed.length > 0 ? 'SQL tool used' : 'Direct reply'} · ${reasoningLatencyMs} ms`,
+      latencyMs: reasoningLatencyMs,
+      isSuccess: true,
+    });
+    debugLogger.log(
+      reasoningLatencyMs > 8000 ? 'warn' : 'info',
+      'sarvam',
+      `Sarvam Reasoning OK (${reasoningLatencyMs} ms)`,
+      executedSql ? `SQL: ${executedSql}` : 'No SQL tool needed'
+    );
 
     if (!finalAnswerEn) {
       finalAnswerEn = 'Sorry, I could not find matching vehicle data for that question.';
@@ -236,6 +283,7 @@ export class HybridReasoningEngine implements ReasoningEngine {
       return text;
     }
 
+    const startMs = Date.now();
     try {
       const response = await this.textClient.translate({
         input: text,
@@ -244,8 +292,31 @@ export class HybridReasoningEngine implements ReasoningEngine {
         model: 'mayura:v1',
         mode: 'modern-colloquial',
       });
+      const latencyMs = Date.now() - startMs;
+      debugLogger.updateHealth('sarvam_translate', {
+        status: latencyMs > 4000 ? 'degraded' : 'healthy',
+        summary: `en-IN → ${targetLanguageCode} in ${latencyMs} ms`,
+        latencyMs,
+        isSuccess: true,
+      });
+      debugLogger.log(
+        latencyMs > 4000 ? 'warn' : 'info',
+        'sarvam',
+        `Mayura Translate OK (${latencyMs} ms)`,
+        `en-IN → ${targetLanguageCode}`
+      );
       return response.translated_text?.trim() || text;
-    } catch {
+    } catch (err) {
+      const latencyMs = Date.now() - startMs;
+      const errMsg = err instanceof Error ? err.message : 'Translation failed';
+      debugLogger.updateHealth('sarvam_translate', {
+        status: 'error',
+        summary: `Fallback to EN (${errMsg})`,
+        latencyMs,
+        error: errMsg,
+        isError: true,
+      });
+      debugLogger.log('error', 'sarvam', 'Mayura Translate failed (falling back to EN)', errMsg);
       return text;
     }
   }

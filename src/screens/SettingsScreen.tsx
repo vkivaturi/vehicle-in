@@ -51,6 +51,7 @@ export interface SettingsScreenProps {
   onCycleLanguage: () => void;
   onClearStorage: () => void;
   onToggleDemoMode: (enable: boolean) => void;
+  onOpenDebugger: () => void;
 }
 
 export function SettingsScreen({
@@ -83,6 +84,7 @@ export function SettingsScreen({
   onCycleLanguage,
   onClearStorage,
   onToggleDemoMode,
+  onOpenDebugger,
 }: SettingsScreenProps) {
   const [editingKey, setEditingKey] = useState<boolean>(!sarvamApiKey);
 
@@ -328,13 +330,21 @@ export function SettingsScreen({
       {/* Developer Group */}
       <Text style={styles.groupTitle}>Developer</Text>
       <View style={styles.groupCard}>
-        <View style={styles.row}>
+        <View style={[styles.row, styles.rowBorder]}>
           <View style={styles.flex1}>
             <Text style={styles.rowLabel}>Demo mode</Text>
             <Text style={styles.rowSub}>Simulated adapter and readings</Text>
           </View>
           <PillSwitch value={isDemo} onValueChange={onToggleDemoMode} />
         </View>
+
+        <TouchableOpacity activeOpacity={0.75} onPress={onOpenDebugger} style={styles.row}>
+          <View style={styles.flex1}>
+            <Text style={styles.rowLabel}>Debugger & health</Text>
+            <Text style={styles.rowSub}>BLE, OBD-II, SQLite & Sarvam connection logs</Text>
+          </View>
+          <Text style={styles.chevron}>›</Text>
+        </TouchableOpacity>
       </View>
 
       <View style={styles.infoBanner}>

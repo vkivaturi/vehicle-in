@@ -3,6 +3,7 @@ import { AudioPlayer, createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { File, Paths } from 'expo-file-system';
 import type { SarvamAI } from 'sarvamai';
 import { TextToSpeechClient } from 'sarvamai/textToSpeech';
+import { debugLogger } from '../../debug/debugLogger';
 import { TtsSynthesisRequest, TtsSynthesisResult } from '../types';
 
 export interface TtsService {
@@ -57,6 +58,7 @@ export class SarvamTtsService implements TtsService {
 
     let response: SarvamAI.TextToSpeechResponse;
     try {
+      debugLogger.log('info', 'sarvam', `Bulbul TTS request (${request.languageCode}, ${speaker})`, `${cleanText.length} chars`);
       response = await client.convert({
         text: cleanText,
         language_code: request.languageCode as SarvamAI.TextToSpeechLanguage,
@@ -67,19 +69,38 @@ export class SarvamTtsService implements TtsService {
         enable_preprocessing: true,
       });
     } catch (err) {
+      const latencyMs = Date.now() - startMs;
       const statusCode =
         typeof err === 'object' && err !== null && 'statusCode' in err
           ? (err as { statusCode?: number }).statusCode
           : undefined;
       const message = err instanceof Error ? err.message : 'Unknown error';
-      throw new Error(
-        statusCode ? `Sarvam TTS failed (HTTP ${statusCode}): ${message}` : `Sarvam TTS failed: ${message}`
-      );
+      const errMsg = statusCode
+        ? `Sarvam TTS failed (HTTP ${statusCode}): ${message}`
+        : `Sarvam TTS failed: ${message}`;
+      debugLogger.updateHealth('sarvam_tts', {
+        status: 'error',
+        summary: errMsg,
+        latencyMs,
+        error: errMsg,
+        isError: true,
+      });
+      debugLogger.log('error', 'sarvam', 'Bulbul TTS failed', `${errMsg} (${latencyMs} ms)`);
+      throw new Error(errMsg);
     }
 
     const audioBase64 = response.audios?.[0];
     if (!audioBase64) {
-      throw new Error('Sarvam TTS returned an empty audio payload.');
+      const errMsg = 'Sarvam TTS returned an empty audio payload.';
+      debugLogger.updateHealth('sarvam_tts', {
+        status: 'error',
+        summary: errMsg,
+        latencyMs: Date.now() - startMs,
+        error: errMsg,
+        isError: true,
+      });
+      debugLogger.log('error', 'sarvam', errMsg);
+      throw new Error(errMsg);
     }
 
     const wavBytes = new Uint8Array(Buffer.from(audioBase64, 'base64'));
@@ -87,12 +108,26 @@ export class SarvamTtsService implements TtsService {
     const outputFile = new File(Paths.cache, `sarvam-coach-tts-${this.fileCounter}.wav`);
     await outputFile.write(wavBytes);
 
+    const latencyMs = Date.now() - startMs;
+    debugLogger.updateHealth('sarvam_tts', {
+      status: latencyMs > 5000 ? 'degraded' : 'healthy',
+      summary: `${request.languageCode} · ${(wavBytes.length / 1024).toFixed(0)} KB in ${latencyMs} ms`,
+      latencyMs,
+      isSuccess: true,
+    });
+    debugLogger.log(
+      latencyMs > 5000 ? 'warn' : 'info',
+      'sarvam',
+      `Bulbul TTS OK (${latencyMs} ms)`,
+      `${request.languageCode} · ${(wavBytes.length / 1024).toFixed(0)} KB WAV`
+    );
+
     return {
       audioBase64,
       localFileUri: outputFile.uri,
       languageCode: request.languageCode,
       spokenText: cleanText,
-      latencyMs: Date.now() - startMs,
+      latencyMs,
     };
   }
 

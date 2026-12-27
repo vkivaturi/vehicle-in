@@ -1,4 +1,5 @@
 import * as SQLite from 'expo-sqlite';
+import { debugLogger } from '../debug/debugLogger';
 import { ObdPidReading, ObdReadingDump } from '../types/obd';
 
 export const SCHEMA_CALIBRATION_READINGS = 5;
@@ -359,6 +360,11 @@ export class ObdSqlStore {
         );
         this.rowCount = countRow?.cnt ?? 0;
         this.schemaReady = true;
+        debugLogger.updateHealth('sqlite_store', {
+          status: 'healthy',
+          summary: `${this.columns.length} cols · ${this.rowCount} rows`,
+          isSuccess: true,
+        });
       }
     }
 
@@ -433,10 +439,20 @@ export class ObdSqlStore {
     }
 
     try {
+      const startMs = Date.now();
       const db = await this.getDb();
       const allRows = await db.getAllAsync<Record<string, unknown>>(check.sql);
+      const latencyMs = Date.now() - startMs;
       const truncated = allRows.length > MAX_RETURNED_ROWS;
       const rows = truncated ? allRows.slice(0, MAX_RETURNED_ROWS) : allRows;
+
+      debugLogger.updateHealth('sqlite_store', {
+        status: 'healthy',
+        summary: `SQL OK (${rows.length} rows in ${latencyMs} ms)`,
+        latencyMs,
+        isSuccess: true,
+      });
+      debugLogger.log('info', 'sqlite', `SQL query OK (${rows.length} rows, ${latencyMs} ms)`, check.sql);
 
       return {
         ok: true,
@@ -446,12 +462,20 @@ export class ObdSqlStore {
         rows,
       };
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'SQL execution failed.';
+      debugLogger.updateHealth('sqlite_store', {
+        status: 'error',
+        summary: errMsg,
+        error: errMsg,
+        isError: true,
+      });
+      debugLogger.log('error', 'sqlite', 'SQL query failed', `${errMsg} | ${check.sql}`);
       return {
         ok: false,
         executedSql: check.sql,
         rowCount: 0,
         rows: [],
-        error: err instanceof Error ? err.message : 'SQL execution failed.',
+        error: errMsg,
       };
     }
   }
@@ -540,6 +564,17 @@ export class ObdSqlStore {
       }
     }
     this.schemaReady = true;
+    debugLogger.updateHealth('sqlite_store', {
+      status: 'healthy',
+      summary: `Schema built (${discoveredCols.length} cols)`,
+      isSuccess: true,
+    });
+    debugLogger.log(
+      'info',
+      'sqlite',
+      `Dynamic schema built after ${batch.length} readings`,
+      `${discoveredCols.length} columns discovered`
+    );
 
     await this.insertReadings(batch);
   }
