@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
 import { Platform } from 'react-native';
 import type { BleManager, Characteristic, Device, Subscription } from 'react-native-ble-plx';
+import { debugLogger } from '../debug/debugLogger';
 import { DiscoveredDevice, ObdAdapterInfo, ObdPidReading, ObdReadingDump } from '../types/obd';
 import {
   decodeMode01Pid,
@@ -353,9 +354,19 @@ class BleObdClient {
     return responsePromise;
   }
 
-  private async discoverVehiclePids(): Promise<string[]> {
+  private async discoverAdditionalPidGroups(initialGroup00Response: string): Promise<string[]> {
     const discoveredPids: string[] = [];
-    for (const group of PID_SUPPORT_GROUPS) {
+    const first = parseSupportedPidsBitmask(initialGroup00Response, '00');
+    for (const pid of first.pids) {
+      if (!discoveredPids.includes(pid)) {
+        discoveredPids.push(pid);
+      }
+    }
+    if (!first.hasNextGroup) {
+      return discoveredPids;
+    }
+
+    for (const group of PID_SUPPORT_GROUPS.slice(1)) {
       const resp = await this.sendCommand(`01${group}`, 4000);
       const { pids, hasNextGroup } = parseSupportedPidsBitmask(resp, group);
       for (const pid of pids) {
@@ -368,32 +379,89 @@ class BleObdClient {
     return discoveredPids;
   }
 
+  /**
+   * Locks onto the vehicle's OBD-II ECU protocol without triggering ELM327 SEARCHING/STOPPED loops:
+   * 1. Fast CAN 11-bit 500k (ATSP6) — locks in <1s on most BS4/BS6 Indian & modern cars
+   * 2. Fast CAN 29-bit 500k (ATSP7) — Honda / some Hyundai / Kia / Mahindra ECUs
+   * 3. Full Auto-detect (ATSP0) with a generous 15s timeout so ELM327 completes its scan cleanly
+   */
+  private async lockProtocolAndDiscoverPids(): Promise<{
+    discoveredPids: string[];
+    protocol: string;
+    lastRaw0100: string;
+  }> {
+    const attempts: { cmd: string; label: string; timeoutMs: number }[] = [
+      { cmd: 'ATSP6', label: 'CAN 11-bit 500k (ATSP6)', timeoutMs: 4500 },
+      { cmd: 'ATSP7', label: 'CAN 29-bit 500k (ATSP7)', timeoutMs: 4500 },
+      { cmd: 'ATSP0', label: 'Auto protocol (ATSP0)', timeoutMs: 15000 },
+    ];
+
+    let lastRaw0100 = '';
+
+    for (const attempt of attempts) {
+      await this.sendCommand(attempt.cmd, 2500);
+      const resp0100 = await this.sendCommand('0100', attempt.timeoutMs);
+      lastRaw0100 = resp0100.replace(/\s+/g, ' ').trim();
+
+      const parsed = parseSupportedPidsBitmask(resp0100, '00');
+      if (parsed.pids.length > 0) {
+        const protocol = (await this.sendCommand('ATDP', 2500)).replace(/\s+/g, ' ').trim();
+        const discoveredPids = await this.discoverAdditionalPidGroups(resp0100);
+        debugLogger.log(
+          'info',
+          'obd',
+          `ECU locked via ${attempt.label} (${discoveredPids.length} PIDs)`,
+          `Protocol: ${protocol}`
+        );
+        return { discoveredPids, protocol, lastRaw0100 };
+      }
+
+      debugLogger.log(
+        'warn',
+        'obd',
+        `${attempt.label} did not lock ECU`,
+        `0100 raw: "${lastRaw0100 || 'EMPTY'}"`
+      );
+    }
+
+    const fallbackProto = (await this.sendCommand('ATDP', 2500)).replace(/\s+/g, ' ').trim();
+    return {
+      discoveredPids: [],
+      protocol: fallbackProto,
+      lastRaw0100,
+    };
+  }
+
   private async initializeElm327(): Promise<{
     adapterInfo: ObdAdapterInfo;
     supportedPids: string[];
     discoveredFromVehicle: boolean;
   }> {
     const atz = await this.sendCommand('ATZ', 5000);
+    // Give ELM327 300ms to finish hardware reset before sending AT config
+    await new Promise((r) => setTimeout(r, 300));
     await this.sendCommand('ATE0', 2500); // Echo off
     await this.sendCommand('ATL0', 2500); // Linefeeds off
     await this.sendCommand('ATS0', 2500); // Spaces off (faster, cleaner hex)
     await this.sendCommand('ATH0', 2500); // Headers off
-    await this.sendCommand('ATSP0', 3000); // Auto-detect OBD-II protocol
 
     const elmVersion = (await this.sendCommand('ATI', 2500)) || atz;
-    const protocol = await this.sendCommand('ATDP', 2500);
     const batteryVoltage = await this.sendCommand('ATRV', 2500);
-    const vinRaw = await this.sendCommand('0902', 4000);
-    const vin = parseVin(vinRaw);
 
-    // Discover every Mode 01 PID supported by this vehicle
-    const discoveredPids = await this.discoverVehiclePids();
+    // Lock onto ECU protocol & discover supported PIDs BEFORE requesting VIN (0902)
+    const { discoveredPids, protocol } = await this.lockProtocolAndDiscoverPids();
     const discoveredFromVehicle = discoveredPids.length > 0;
+
+    let vin: string | undefined;
+    if (discoveredFromVehicle) {
+      const vinRaw = await this.sendCommand('0902', 4000);
+      vin = parseVin(vinRaw);
+    }
 
     return {
       adapterInfo: {
         elmVersion: elmVersion.replace(/\s+/g, ' ').trim(),
-        protocol: protocol.replace(/\s+/g, ' ').trim(),
+        protocol,
         batteryVoltage: batteryVoltage.replace(/\s+/g, ' ').trim(),
         vin,
       },
@@ -404,7 +472,7 @@ class BleObdClient {
 
   /**
    * Queries ALL available data from the connected OBD-II adapter:
-   * - If initial discovery ran while engine was OFF, automatically re-discovers all vehicle PIDs & VIN
+   * - If initial discovery ran while engine was OFF, attempts clean protocol lock before polling
    * - Adapter voltage & protocol
    * - Active (Mode 03) & Pending (Mode 07) DTCs
    * - Every supported Mode 01 PID discovered on this vehicle
@@ -418,11 +486,14 @@ class BleObdClient {
     const rawDump: Record<string, string> = {};
     const pids: Record<string, ObdPidReading> = {};
 
-    // Auto-rediscover full vehicle PID list once ECU wakes up (e.g. engine turned on after connecting)
+    // Auto-lock & discover full vehicle PID list once ECU wakes up (e.g. ignition turned ON)
     if (!this.pidsDiscoveredFromVehicle) {
-      const discovered = await this.discoverVehiclePids();
-      if (discovered.length > 0) {
-        this.cachedSupportedPids = discovered;
+      const { discoveredPids, protocol, lastRaw0100 } = await this.lockProtocolAndDiscoverPids();
+      this.cachedAdapterInfo.protocol = protocol;
+      rawDump['0100'] = lastRaw0100;
+
+      if (discoveredPids.length > 0) {
+        this.cachedSupportedPids = discoveredPids;
         this.pidsDiscoveredFromVehicle = true;
         if (!this.cachedAdapterInfo.vin) {
           const vinRaw = await this.sendCommand('0902', 3500);
@@ -431,6 +502,31 @@ class BleObdClient {
             this.cachedAdapterInfo.vin = vin;
           }
         }
+      } else {
+        // ECU not responding (likely ignition OFF or incompatible bus) — skip 16-PID loop to avoid STOPPED cascade
+        const voltageRaw = await this.sendCommand('ATRV', 2000);
+        rawDump['ATRV'] = voltageRaw;
+        rawDump['ATDP'] = protocol;
+        const now = Date.now();
+        return {
+          id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+          timestamp: new Date(now).toISOString(),
+          epochMs: now,
+          deviceName: this.connectedDevice.name || this.connectedDevice.localName || 'Vgate iCar Pro',
+          deviceId: this.connectedDevice.id,
+          pidsDiscoveredFromVehicle: false,
+          adapterInfo: {
+            ...this.cachedAdapterInfo,
+            batteryVoltage: voltageRaw.trim() || this.cachedAdapterInfo.batteryVoltage,
+            protocol,
+          },
+          supportedPids: [],
+          activeDtcs: [],
+          pendingDtcs: [],
+          pids,
+          rawDump,
+          durationMs: now - startMs,
+        };
       }
     }
 
@@ -453,7 +549,7 @@ class BleObdClient {
 
     for (const pid of pidsToQuery) {
       const cmd = `01${pid}`;
-      const raw = await this.sendCommand(cmd, 2500);
+      const raw = await this.sendCommand(cmd, 3000);
       rawDump[cmd] = raw;
       pids[pid] = decodeMode01Pid(pid, raw);
     }
