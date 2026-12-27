@@ -10,7 +10,9 @@
 | **Framework** | Expo SDK 58 (`expo ~58.1.5`), React Native `0.88.2`, React `19.3.0`, TypeScript `6.0.3` (`strict: true`) |
 | **BLE / OBD-II** | `react-native-ble-plx` (`^3.5.1`) — CoreBluetooth / Android BLE GATT serial transport |
 | **Audio (Beep, TTS, STT)** | `expo-audio` (`~58.0.12`) — `createAudioPlayer`, `setAudioModeAsync` (silent mode + background audio) |
-| **Storage & Sharing** | `expo-sqlite` (dynamic `obd_readings` + `obd_schema_metadata` tables), `expo-file-system` (`obd-readings.jsonl` 10 MB FIFO + `coach-settings.json`), `expo-sharing`, `buffer` |
+| **Storage & Sharing** | `expo-sqlite` (dynamic `obd_readings`, `obd_schema_metadata` & `geo_alerts` tables), `expo-file-system` (`obd-readings.jsonl`, `debug-logs.jsonl`, `coach-settings.json`, cached TTS WAVs), `expo-sharing`, `buffer` |
+| **Maps & Geofencing** | `react-native-webview` + Leaflet.js (`1.9.4`) + OpenStreetMap tiles (`tile.openstreetmap.org` with `osmfr` fallback) + local Haversine geofencing |
+| **Diagnostics & Logging** | Persistent `debugLogger` (`debug-logs.jsonl`, 10 MB cap / 1 MB rollover) + live 7-component health registry |
 | **Location & Background** | `expo-location`, `expo-task-manager` (`BACKGROUND_LOCATION_TASK`), iOS `UIBackgroundModes: ["bluetooth-central", "location", "audio"]` |
 | **AI Voice, Reasoning & Localization** | Official `sarvamai` TypeScript SDK (`sarvamai/chat` `sarvam-105b-conversations`, `sarvamai/speechToText` `saaras:v4`, `sarvamai/text` `mayura:v1`, `sarvamai/textToSpeech` `bulbul:v3`) — single Sarvam API key |
 | **Reasoning & Tools** | Local deterministic static monitor rules + Sarvam LLM tool-calling over modular `ObdToolRegistry` (`src/coach/tools/`) |
@@ -45,7 +47,22 @@ vehicle-in/
     ├── audio/
     │   └── beep.ts                           # Confirmation beep playback via `expo-audio`
     ├── components/
-    │   └── VoiceCoachCard.tsx                # UI card for Sarvam Eco Voice Coach (API key, language chips, Eco Score, test/summary controls, feed)
+    │   └── ColourBlockPrimitives.tsx         # PillSwitch, ScoreRing, IntervalRuler & 5-tab geometric BottomTabBar
+    ├── debug/
+    │   └── debugLogger.ts                    # 7-component live health tracker + 10 MB / 1 MB rollover `debug-logs.jsonl`
+    ├── map/
+    │   └── geoHotspotStore.ts                # SQLite `geo_alerts` (150 m clustering), Idling Zones, Haversine geofence & demo route seeder
+    ├── screens/
+    │   ├── DriveScreen.tsx                   # Split hero (OBD Logging + Sarvam AI Audio Tips), live Colour Block tiles & Eco card
+    │   ├── MapScreen.tsx                     # Leaflet OpenStreetMap fuel heatmap, hotspots, idling zones & collapsible proximity history
+    │   ├── ReadingsScreen.tsx                # 10 MB storage card + last 10 dumps list
+    │   ├── ReadingDetailScreen.tsx           # Full PID breakdown, DTC banner, GPS & adapter metadata
+    │   ├── CoachScreen.tsx                   # Eco Score hero, Hold-to-Ask Q&A, collapsible Recent tips & 11-language Voice card
+    │   ├── SettingsScreen.tsx                # BLE adapter controls, logging, GPS, Sarvam Voice Coach, storage & Developer group
+    │   ├── MonitorRulesScreen.tsx            # Settings sub-page to toggle & tune the 5 simple eco-driving rules
+    │   └── DebuggerScreen.tsx                # Settings sub-page for BLE/OBD/SQLite/Sarvam health & 10 MB rollover log viewer
+    ├── theme/
+    │   └── colourBlock.ts                    # Subframe Colour Block hex palette, radii & MainTab type
     └── coach/                                # 6-Layer Voice Eco-Driving Coach & Diagnostic Assistant
         ├── index.ts                          # Barrel exports
         ├── types.ts                          # Shared contracts across all 6 layers + SUPPORTED_LANGUAGES + DEFAULT_COACH_CONFIG
@@ -186,16 +203,19 @@ flowchart LR
 
 ---
 
-## 6. UI Integration (`App.tsx` & `src/components/VoiceCoachCard.tsx`)
+## 6. UI, Map & Diagnostics Integration
 
 * **`App.tsx`**:
-  * Calls `coachOrchestrator.processObdReading(dump)` (non-blocking) inside `takeSingleDump()` immediately after each reading is persisted and beeped.
-  * Propagates the **Run in Background** switch to `coachOrchestrator.setBackgroundAudioEnabled(nextValue)`.
-  * Calls `coachOrchestrator.stopSpeaking()` on unmount.
-  * Renders `<VoiceCoachCard />` between Logging Controls and Storage/Export.
-* **`VoiceCoachCard.tsx`**:
-  * Subscribes to `coachOrchestrator.subscribe(...)`.
-  * Provides: Enable/Disable switch, live Eco Metrics strip (Eco Score, Avg Mileage, Est. Waste in ₹, Idle seconds), masked Sarvam API key input (pre-filled from `EXPO_PUBLIC_SARVAM_API_KEY` if set), horizontal Indian language selector, **Test Sarvam Voice** / **Speak Summary** / **Stop** buttons, and a live **Recent Announcements** feed showing status (`QUEUED` / `SPEAKING` / `SPOKEN` / `FAILED`) and localized + English text.
+  * Hosts the 5-tab Colour Block navigation (`drive`, `map`, `readings`, `coach`, `settings`) plus sub-page overlays (`ReadingDetailScreen`, `MonitorRulesScreen`, `DebuggerScreen`).
+  * Persists and syncs Voice Coach settings (`coach-settings.json`), initializes `obdSqlStore`, `geoHotspotStore`, and `debugLogger`, and instruments BLE scan/connect/disconnect and OBD dump health.
+* **OpenStreetMap & Proactive Geofencing (`src/screens/MapScreen.tsx` & `src/map/geoHotspotStore.ts`)**:
+  * Renders Leaflet.js inside `react-native-webview` using free OpenStreetMap tiles (`tile.openstreetmap.org` + `tile.openstreetmap.fr` fallback, `baseUrl: "https://vehicle-in.app"`).
+  * Draws color-coded km/L route polylines from `obdSqlStore.getRoutePoints()` and 150 m–clustered hotspots/Idling Zones from SQLite `geo_alerts`.
+  * Always records and displays English proximity recommendations (plus collapsible **Proximity recommendations** history) when approaching within 200 m of a saved hotspot; plays locally cached Sarvam Bulbul WAV audio (`speakCached`) automatically only when **Auto voice** is toggled ON.
+  * Shows Demo route & Simulate approach buttons only when **Demo Mode** is active.
+* **In-App Debugger & Health (`src/debug/debugLogger.ts` & `src/screens/DebuggerScreen.tsx`)**:
+  * Tracks `OK` / `SLOW` / `ERR` / `IDLE` health, latency (ms), and success/error counts across `ble_scanner`, `obd_data`, `sqlite_store`, `sarvam_stt`, `sarvam_reasoning`, `sarvam_translate`, and `sarvam_tts`.
+  * Persists logs to `Paths.document/debug-logs.jsonl`; whenever file size exceeds **10 MB**, automatically prunes oldest lines until at least **1 MB** is freed (`≤ 9 MB`), with category filters, native Share export, and Clear action.
 
 ---
 

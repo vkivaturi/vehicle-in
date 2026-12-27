@@ -78,11 +78,18 @@ To turn raw real-time OBD-II telemetry into immediate fuel savings and hands-fre
 1. **Real-Time Fuel-Saving Driving Coach (5-Minute Sliding Window + On-Tap Sarvam Audio)**
    - Continuously analyzes live OBD-II telemetry (RPM, speed, throttle position, engine load, MAF air flow, coolant temp, fuel trims, and idling duration) over a **rolling 5-minute window**.
    - Evaluates **user-configurable Monitor Rules** locally on schedule (default every 1 minute, zero cloud cost) to detect harsh acceleration, high-RPM late upshifting, excessive stationary idling, engine overheating, and rich fuel trims, estimating fuel/cost impact (₹).
-   - Speaks concise, actionable coaching suggestions on demand (when the driver taps **Play tip** or a tip's Play button) in **11 Indian languages** (`en-IN`, `hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, `mr-IN`, `bn-IN`, `od-IN`, `gu-IN`, `ml-IN`, `pa-IN`) via **Sarvam Translate (`mayura:v1`)** + **Sarvam Bulbul TTS (`bulbul:v3`)**.
+   - Speaks concise, actionable coaching suggestions on demand (when the driver taps **Play tip** in the split Drive hero or a tip's Play button) in **11 Indian languages** (`en-IN`, `hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, `mr-IN`, `bn-IN`, `od-IN`, `gu-IN`, `ml-IN`, `pa-IN`) via **Sarvam Translate (`mayura:v1`)** + **Sarvam Bulbul TTS (`bulbul:v3`)**.
 2. **Hold-to-Ask Conversational Vehicle Insights Q&A (Dynamic SQLite + Text-to-SQL on 100% Sarvam AI)**
    - Buffers the first **5 OBD readings** from the connected vehicle to automatically discover all vehicle-supported PIDs, then dynamically builds two local SQLite tables (`expo-sqlite`): **`obd_readings`** (data) and **`obd_schema_metadata`** (column catalog, units, and descriptions).
    - Drivers press and hold **Hold to ask** in the Coach tab to ask any question about their vehicle or trip in Indian languages or English (average speed, max RPM, coolant temp, fuel trims/emissions, battery voltage, idling, fault codes, etc.).
    - **Token-Optimized & Deterministic:** **Sarvam Saaras STT (`saaras:v4`)** transcribes speech; **Sarvam Chat LLM (`sarvam-105b-conversations`)** sees **only `obd_schema_metadata`** (never raw rows), forms a read-only SQLite `SELECT` query, executes it deterministically via **`run_obd_sql_query`**, and speaks the concise result back via **Sarvam Translate (`mayura:v1`)** + **Bulbul TTS (`bulbul:v3`)** — all powered by a **single Sarvam API key**.
+3. **OpenStreetMap Fuel Heatmap, Traffic-Signal Idling Zones & Proactive Geofence Alerts (`Map` Tab)**
+   - Renders an interactive **OpenStreetMap (Leaflet)** view showing **color-coded fuel-efficiency route polylines** (`≥15 km/L` green, `10–15` amber, `<10` red, idling blue), **geotagged alert hotspots** (150 m spatial clustering in SQLite `geo_alerts`), and **traffic-signal Idling Zones**.
+   - Immediately displays an English proactive recommendation banner and records it in a collapsible **Proximity recommendations** history whenever the vehicle approaches within 200 m of a past hotspot — even when **Auto voice** is OFF.
+   - When **Auto voice** is enabled, speaks a **locally cached Sarvam Bulbul WAV alert** (₹0 repeat API cost on daily commute hotspots); tapping any pin or route segment lets the driver hear an on-demand Sarvam voice explanation.
+4. **In-App Debugger & Connection Health (`Settings → Developer → Debugger & health`)**
+   - Monitors live health (`OK` / `SLOW` / `ERR` / `IDLE`), latency, and error counts across **Bluetooth/OBD Scanner**, **OBD-II ECU Telemetry**, **SQLite**, and all 4 **Sarvam AI** models (`STT`, `Reasoning`, `Translate`, `TTS`).
+   - Persists structured debug logs in `debug-logs.jsonl` with automatic **10 MB cap / 1 MB rollover**, category filters, native export, and Clear action.
 
 ### 5.2 Layered Application Architecture
 
@@ -97,6 +104,7 @@ To turn raw real-time OBD-II telemetry into immediate fuel savings and hands-fre
 | **7. Orchestrator Layer** | Central coordinator managing OBD ingestion, 5-minute window evaluation, Hold-to-Ask voice Q&A turns, and reactive UI snapshots. | `CoachOrchestrator` (`src/coach/orchestrator/`). |
 
 ### 5.3 Implementation Phasing
-- **Phase 1 (Completed):** Colour Block 5-screen UI (Drive split hero, Readings, Reading Detail, Coach, Settings + Monitor Rules sub-page), 5-minute sliding window monitors, configurable rules, and manual-tap Sarvam Bulbul TTS across 11 Indian languages.
-- **Phase 2 (Completed — Modular Foundation):** **Hold-to-Ask** voice Q&A powered end-to-end by a single Sarvam API key (`Saaras v4` STT → `sarvam-105b-conversations` Reasoning + `ObdToolRegistry` → `Mayura` Translate → `Bulbul v3` TTS) with the initial `get_average_speed_last_5_min` tool and scope guard.
-- **Phase 3 (Next):** Register additional modular tools in `ObdToolRegistry` (fuel efficiency/km/L, pollution/fuel trims, idling waste, active DTCs, coolant/battery health), trip segmentation, and drop-in migration to **Sarvam Edge** on-device runtimes.
+- **Phase 1 (Completed):** Colour Block UI (Drive split hero, Readings, Reading Detail, Coach, Settings + Monitor Rules sub-page), 5-minute sliding window monitors, configurable rules, and manual-tap Sarvam Bulbul TTS across 11 Indian languages.
+- **Phase 2 (Completed):** **Hold-to-Ask** voice Q&A powered end-to-end by a single Sarvam API key (`Saaras v4` STT → `sarvam-105b-conversations` Text-to-SQL over dynamic `expo-sqlite` `obd_schema_metadata` → `Mayura` Translate → `Bulbul v3` TTS).
+- **Phase 3 (Completed):** **OpenStreetMap `Map` tab** (color-coded km/L route heatmap, 150 m clustered geotagged hotspots & Idling Zones, proactive geofence English recommendations + collapsible history + cached Auto-Voice Sarvam alerts) and **In-App Debugger & Health** screen (10 MB / 1 MB rollover logs across BLE, OBD, SQLite, and Sarvam AI).
+- **Future Directions:** Trip segmentation, manufacturer-specific extended PIDs (Mode 22), Apple CarPlay (`Driving Task` entitlement), and drop-in migration to **Sarvam Edge** on-device runtimes.
