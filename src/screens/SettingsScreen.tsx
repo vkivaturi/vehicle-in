@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { SarvamLanguageCode, SUPPORTED_LANGUAGES } from '../coach';
 import { PillSwitch } from '../components/ColourBlockPrimitives';
+import { APP_VERSION } from './AboutScreen';
 import { formatBytes } from '../storage/readingsStorage';
 import { COLORS, RADII } from '../theme/colourBlock';
 import {
@@ -52,6 +53,7 @@ export interface SettingsScreenProps {
   onClearStorage: () => void;
   onToggleDemoMode: (enable: boolean) => void;
   onOpenDebugger: () => void;
+  onOpenAbout: () => void;
 }
 
 export function SettingsScreen({
@@ -85,6 +87,7 @@ export function SettingsScreen({
   onClearStorage,
   onToggleDemoMode,
   onOpenDebugger,
+  onOpenAbout,
 }: SettingsScreenProps) {
   const [editingKey, setEditingKey] = useState<boolean>(!sarvamApiKey);
 
@@ -351,6 +354,19 @@ export function SettingsScreen({
         <Text style={styles.infoBannerText}>
           Real Bluetooth needs a development build. Expo Go can only run Demo mode.
         </Text>
+      </View>
+
+      {/* About Group */}
+      <Text style={styles.groupTitle}>About</Text>
+      <View style={styles.groupCard}>
+        <TouchableOpacity activeOpacity={0.75} onPress={onOpenAbout} style={styles.row}>
+          <View style={styles.flex1}>
+            <Text style={styles.rowLabel}>About Vehicle OBD</Text>
+            <Text style={styles.rowSub}>App info, version & build date</Text>
+          </View>
+          <Text style={styles.rowValue}>v{APP_VERSION}</Text>
+          <Text style={styles.chevron}>›</Text>
+        </TouchableOpacity>
       </View>
     </ScrollView>
   );

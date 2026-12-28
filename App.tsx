@@ -23,6 +23,7 @@ import {
   stopAllLocationTracking,
 } from './src/location/locationTracker';
 import { bleObdClient, generateSimulatedDump } from './src/obd/bleObdClient';
+import { AboutScreen } from './src/screens/AboutScreen';
 import { BULBUL_SPEAKERS, CoachScreen } from './src/screens/CoachScreen';
 import { DebuggerScreen } from './src/screens/DebuggerScreen';
 import { DriveScreen } from './src/screens/DriveScreen';
@@ -63,6 +64,7 @@ export default function App() {
   const [detailReading, setDetailReading] = useState<ObdReadingDump | null>(null);
   const [showMonitorRules, setShowMonitorRules] = useState<boolean>(false);
   const [showDebugger, setShowDebugger] = useState<boolean>(false);
+  const [showAbout, setShowAbout] = useState<boolean>(false);
 
   // OBD & BLE state
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
@@ -640,6 +642,8 @@ export default function App() {
           />
         ) : showDebugger ? (
           <DebuggerScreen onBack={() => setShowDebugger(false)} />
+        ) : showAbout ? (
+          <AboutScreen onBack={() => setShowAbout(false)} />
         ) : (
           <>
             <View style={styles.screenBody}>
@@ -738,6 +742,7 @@ export default function App() {
                   onClearStorage={handleClearStorage}
                   onToggleDemoMode={handleToggleDemoMode}
                   onOpenDebugger={() => setShowDebugger(true)}
+                  onOpenAbout={() => setShowAbout(true)}
                 />
               ) : null}
             </View>
@@ -748,6 +753,7 @@ export default function App() {
                 setDetailReading(null);
                 setShowMonitorRules(false);
                 setShowDebugger(false);
+                setShowAbout(false);
                 setActiveTab(tab);
               }}
               readingsBadge={recentReadings.length}
