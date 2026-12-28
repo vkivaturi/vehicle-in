@@ -228,11 +228,11 @@ export function DriveScreen({
           <View style={styles.sarvamButtonsCol}>
             <TouchableOpacity
               activeOpacity={0.85}
-              disabled={isProcessing}
+              disabled={coachSnapshot.sarvamBusy}
               onPress={hasSarvamKey ? onPlayTip : onOpenCoachTab}
-              style={styles.playTipBtn}
+              style={[styles.playTipBtn, coachSnapshot.sarvamBusy && styles.dimmed]}
             >
-              {isProcessing || isSpeaking ? (
+              {coachSnapshot.sarvamBusy ? (
                 <ActivityIndicator size="small" color={COLORS.ink} />
               ) : (
                 <Text style={styles.playTipText} numberOfLines={1}>

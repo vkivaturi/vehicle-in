@@ -315,20 +315,25 @@ export function MapScreen({
     await coachOrchestrator.handleProximityAlert(event, false);
   };
 
-  const handleClearHotspots = () => {
-    Alert.alert('Clear map hotspots?', 'Deletes all saved geotagged alerts and idling zones.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Clear',
-        style: 'destructive',
-        onPress: async () => {
-          await geoHotspotStore.clearAll();
-          setSelectedHotspot(null);
-          setSelectedSegment(null);
-          coachOrchestrator.clearProximityHistory();
+  const handleClearMapHistory = () => {
+    Alert.alert(
+      'Clear map alerts & history?',
+      'Deletes all saved geotagged alert hotspots, idling zones, proximity recommendations, and plotted route observations from the map.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Clear All',
+          style: 'destructive',
+          onPress: async () => {
+            await geoHotspotStore.clearAll();
+            setRoutePoints([]);
+            setSelectedHotspot(null);
+            setSelectedSegment(null);
+            coachOrchestrator.clearProximityHistory();
+          },
         },
-      },
-    ]);
+      ]
+    );
   };
 
   const speakSelectedSegment = () => {
@@ -355,7 +360,9 @@ export function MapScreen({
   const alertHotspotCount = hotspots.filter((h) => h.kind === 'alert').length;
   const activeAlert = coachSnapshot.activeProximityAlert;
   const proximityHistory = coachSnapshot.proximityAlertHistory;
-  const isBusy = coachSnapshot.isProcessing || coachSnapshot.isSpeaking;
+  const hasMapHistory =
+    hotspots.length > 0 || proximityHistory.length > 0 || routePoints.length > 0;
+  const isBusy = coachSnapshot.sarvamBusy;
 
   return (
     <ScrollView
@@ -460,39 +467,34 @@ export function MapScreen({
           </View>
         </View>
 
-        {isDemoMode || hotspots.length > 0 ? (
+        {isDemoMode ? (
           <View style={styles.mapActionsRow}>
-            {isDemoMode ? (
-              <>
-                <TouchableOpacity
-                  activeOpacity={0.85}
-                  onPress={handleLoadDemoRoute}
-                  style={styles.demoRouteBtn}
-                >
-                  <Text style={styles.demoRouteBtnText}>Demo route &amp; zones</Text>
-                </TouchableOpacity>
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={handleLoadDemoRoute}
+              style={styles.demoRouteBtn}
+            >
+              <Text style={styles.demoRouteBtnText}>Demo route &amp; zones</Text>
+            </TouchableOpacity>
 
-                <TouchableOpacity
-                  activeOpacity={0.85}
-                  onPress={handleSimulateApproach}
-                  style={styles.simulateAlertBtn}
-                >
-                  <Text style={styles.simulateAlertBtnText}>Simulate approach</Text>
-                </TouchableOpacity>
-              </>
-            ) : null}
-
-            {hotspots.length > 0 ? (
-              <TouchableOpacity
-                activeOpacity={0.8}
-                onPress={handleClearHotspots}
-                style={[styles.clearIconBtn, !isDemoMode && styles.flex1]}
-              >
-                <Text style={styles.clearIconText}>Clear hotspots</Text>
-              </TouchableOpacity>
-            ) : null}
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={handleSimulateApproach}
+              style={styles.simulateAlertBtn}
+            >
+              <Text style={styles.simulateAlertBtnText}>Simulate approach</Text>
+            </TouchableOpacity>
           </View>
         ) : null}
+
+        <TouchableOpacity
+          activeOpacity={0.8}
+          disabled={!hasMapHistory}
+          onPress={handleClearMapHistory}
+          style={[styles.clearHistoryBtn, !hasMapHistory && styles.disabled]}
+        >
+          <Text style={styles.clearHistoryBtnText}>Clear alerts &amp; map history</Text>
+        </TouchableOpacity>
       </View>
 
       {/* Selected Hotspot Detail Card */}
@@ -890,18 +892,21 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: COLORS.ink,
   },
-  clearIconBtn: {
+  clearHistoryBtn: {
     height: 42,
     borderRadius: RADII.pill,
     backgroundColor: COLORS.canvasBg,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  clearIconText: {
+  clearHistoryBtnText: {
     fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.ink,
+    fontWeight: '800',
+    color: COLORS.dangerText,
+  },
+  disabled: {
+    opacity: 0.45,
   },
   detailCard: {
     borderRadius: RADII.card,

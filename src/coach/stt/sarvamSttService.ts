@@ -1,5 +1,6 @@
 import { File, UploadType } from 'expo-file-system';
 import { debugLogger } from '../../debug/debugLogger';
+import { SARVAM_API_TIMEOUT_MS, withTimeout } from '../timeout';
 import { SttTranscriptionRequest, SttTranscriptionResult } from '../types';
 
 export interface SttService {
@@ -47,23 +48,27 @@ export class SarvamSttService implements SttService {
 
     let uploadResult;
     try {
-      uploadResult = await audioFile.upload(SARVAM_STT_URL, {
-        httpMethod: 'POST',
-        uploadType: UploadType.MULTIPART,
-        fieldName: 'file',
-        mimeType: 'audio/mp4',
-        headers: {
-          'api-subscription-key': trimmedKey,
-        },
-        parameters: {
-          model: 'saaras:v4',
-          mode: request.mode ?? 'codemix',
-          language_code:
-            request.languageCode && request.languageCode !== 'unknown'
-              ? request.languageCode
-              : 'unknown',
-        },
-      });
+      uploadResult = await withTimeout(
+        audioFile.upload(SARVAM_STT_URL, {
+          httpMethod: 'POST',
+          uploadType: UploadType.MULTIPART,
+          fieldName: 'file',
+          mimeType: 'audio/mp4',
+          headers: {
+            'api-subscription-key': trimmedKey,
+          },
+          parameters: {
+            model: 'saaras:v4',
+            mode: request.mode ?? 'codemix',
+            language_code:
+              request.languageCode && request.languageCode !== 'unknown'
+                ? request.languageCode
+                : 'unknown',
+          },
+        }),
+        SARVAM_API_TIMEOUT_MS,
+        'Sarvam STT'
+      );
     } catch (err) {
       const latencyMs = Date.now() - startMs;
       const errMsg = err instanceof Error ? err.message : 'Network upload error';

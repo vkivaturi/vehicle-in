@@ -1,159 +1,103 @@
-# Vehicle OBD (`vehicle-in`) — Eco-Driving Coach Powered by Sarvam AI
+# Vehicle OBD (`vehicle-in`) — Eco-Driving Voice Coach Powered by Sarvam AI
 
-An Expo / React Native mobile app (Colour Block 5-tab UI) that connects to an ELM327 Bluetooth Low Energy (BLE) OBD-II adapter, logs real-time vehicle diagnostics + GPS telemetry into local SQLite & JSONL storage, visualizes fuel-efficiency routes and geotagged hotspots on OpenStreetMap, and delivers multilingual Indian-language voice coaching & voice Q&A powered by **Sarvam AI**.
+> **Sarvam AI Year-End Hackathon — "Save More Money" Track**  
+> Real-time OBD-II vehicle diagnostics, 5-minute sliding-window fuel-saving coaching, hands-free multilingual Voice Q&A (Dynamic SQLite + Text-to-SQL), and OpenStreetMap fuel heatmaps & proactive geofence alerts — powered end-to-end by **Sarvam AI** in **11 Indian languages**.
 
-## Key Features
-
-- **Bluetooth Low Energy (BLE) OBD-II Scanning**: Built for the **Vgate iCar Pro Bluetooth 4.0 BLE** adapter (supports `18F0`/`2AF0`/`2AF1`, `FFF0`/`FFF1`/`FFF2`, and automatic GATT serial discovery), with configurable **1–60 second** polling intervals and iOS background logging (`bluetooth-central`, `location`, `audio`).
-- **Real-Time Fuel-Saving Eco Coach (5-Minute Sliding Window)**: Continuously computes Eco Score (0–100), live mileage (km/L), idle time, and estimated ₹ wasted over the past 5 minutes using **user-configurable Monitor Rules** (`Settings → Voice coach → Monitor rules`). Speaks concise tips on demand in **11 Indian languages** (`en-IN`, `hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, `mr-IN`, `bn-IN`, `od-IN`, `gu-IN`, `ml-IN`, `pa-IN`) via **Sarvam Translate (`mayura:v1`)** + **Sarvam Bulbul TTS (`bulbul:v3`)**.
-- **Hold-to-Ask Voice Q&A (Dynamic SQLite + Text-to-SQL on 100% Sarvam AI)**:
-  - Waits for the first **5 OBD readings** to discover all vehicle-supported PIDs and dynamically builds `obd_readings` + `obd_schema_metadata` in `expo-sqlite`.
-  - **Sarvam Saaras STT (`saaras:v4`)** transcribes driver voice → **Sarvam Chat LLM (`sarvam-105b-conversations`)** sees **only `obd_schema_metadata`** (zero raw rows) and generates a deterministic read-only SQLite `SELECT` query → executes locally via `run_obd_sql_query` → speaks the answer via **Sarvam Translate + Bulbul TTS** using a **single Sarvam API key**.
-- **OpenStreetMap Fuel Heatmap, Idling Zones & Proactive Geofence Alerts (`Map` tab)**:
-  - Interactive Leaflet + OpenStreetMap view showing **color-coded km/L route polylines** (green / amber / red / blue idling), **geotagged alert hotspots** (150 m clustering), and **traffic-signal Idling Zones**.
-  - Displays immediate English proximity recommendations (plus a collapsible **Proximity recommendations** history) whenever the vehicle approaches a past hotspot, with an opt-in **Auto voice** toggle backed by local WAV caching (₹0 repeat Sarvam TTS cost).
-- **In-App Debugger & Connection Health (`Settings → Developer → Debugger & health`)**:
-  - Tracks live status (`OK` / `SLOW` / `ERR` / `IDLE`), latency, and error counts across **Bluetooth/OBD Scanner**, **OBD-II ECU Telemetry**, **SQLite**, and all 4 **Sarvam AI** models (`STT`, `Reasoning`, `Translate`, `TTS`).
-  - Persists structured debug logs on-device with automatic **10 MB cap / 1 MB rollover**, category filters, Share Sheet export, and Clear action.
-- **10 MB Bounded Readings Storage & Native Export**: Stores raw readings locally in `obd-readings.jsonl` (FIFO 10 MB cap) with single-file JSON Share Sheet export (`WhatsApp`, `Mail`, `AirDrop`, `Files`) and **Demo Mode** for testing without a vehicle.
+**Quick Links:** [Developer Guide (Build, Test & Run)](./developer.md) · [Technical Design Document](./tech_design.md)
 
 ---
 
-## Prerequisites
+## 1. Product Vision
 
-- **Node.js** (v20+ recommended) and **npm**
-- **iPhone** running iOS
-- **Sarvam AI API Key**: Set `EXPO_PUBLIC_SARVAM_API_KEY` in a local `.env` file (see `.env.example`) or enter it in-app under **Settings → Voice coach → Sarvam API key** (persisted locally on-device, never committed)
-- **OBD-II BLE Adapter**: [Vgate iCar Pro Bluetooth 4.0 BLE](https://www.amazon.in/dp/B07K53G7YM) (or compatible ELM327 BLE adapter)
-- **For real Bluetooth / SQLite / WebView on iPhone**:
-  - **Local USB builds (free Apple ID works)**: macOS with **Xcode** installed from the App Store
-  - **Cloud builds (no Xcode needed)**: An [Expo (EAS)](https://expo.dev) account and Apple Developer account
+**Vehicle OBD (`vehicle-in`)** is an offline-first mobile application (iOS-first, built with Expo / React Native) that connects to a vehicle's OBD-II port over Bluetooth Low Energy (BLE), continuously captures comprehensive live vehicle telemetry and GPS location while driving, stores readings reliably on-device, and turns raw engine data into **immediate fuel-saving coaching and hands-free vehicle insights in Indian languages** powered by **Sarvam AI**.
 
 ---
 
-## Setup
+## 2. Target Platform & Hardware
 
-1. Clone the repository and enter the project directory:
-   ```bash
-   git clone <repo-url>
-   cd vehicle-in
-   ```
-
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
+- **Mobile Platform**: iOS standalone app (built with Expo / React Native; Android-compatible architecture) featuring a 5-tab **Colour Block** UI (`Drive`, `Map`, `Readings`, `Coach`, `Settings`).
+- **Offline-First Telemetry**: Designed to run in a vehicle with **no internet connection**, no Wi-Fi, and no cloud dependency for OBD-II logging, GPS tracking, local SQLite storage, and rule evaluation; Sarvam AI cloud APIs are invoked on-demand for multilingual speech and Q&A.
+- **OBD-II Hardware**: Tested in-car with **Vgate iCar Pro Bluetooth 4.0 BLE** (`ELM327 v2.3`), supporting standard ELM327 BLE GATT profiles (`18F0`/`2AF0`/`2AF1`, `FFF0`/`FFF1`/`FFF2`, Microchip/Nordic UART, plus automatic GATT serial discovery).
 
 ---
 
-## Running the App
+## 3. Core Capabilities
 
-### Option 1: Quick Test in Expo Go (Demo Mode)
+### 3.1 Intelligent Voice Eco-Driving Coach & Diagnostic Assistant (Powered by Sarvam AI)
 
-Expo Go lets you preview the UI, 30-second logger, beep sound, 10 MB storage, and Share Sheet export immediately using **Demo Mode** *(note: Expo Go does not include native Bluetooth `react-native-ble-plx`)*.
+Using a **single Sarvam AI API key**, the app integrates all four Sarvam AI capabilities — **Saaras v4 (STT)**, **Sarvam Chat (`sarvam-105b-conversations`)**, **Mayura v1 (Translate)**, and **Bulbul v3 (TTS)** — across **11 Indian languages** (`en-IN`, `hi-IN`, `ta-IN`, `te-IN`, `kn-IN`, `mr-IN`, `bn-IN`, `od-IN`, `gu-IN`, `ml-IN`, `pa-IN`).
 
-1. Install **Expo Go** from the iOS App Store on your iPhone.
-2. Connect your Mac and iPhone to the same Wi-Fi network.
-3. Start the Expo dev server:
-   ```bash
-   npx expo start
-   ```
-   *(If your Wi-Fi blocks local connections, use `npx expo start --tunnel`.)*
-4. Scan the QR code with your iPhone Camera app to open in Expo Go, then tap **Demo Mode**.
+1. **Real-Time Fuel-Saving Driving Coach (5-Minute Sliding Window + On-Tap Sarvam Audio)**
+   - Continuously analyzes live OBD-II telemetry (RPM, speed, throttle position, engine load, MAF air flow, coolant temp, fuel trims, and idling duration) over a **rolling 5-minute window**.
+   - Computes live **Eco Score (0–100)**, real-time mileage (**km/L**), idling duration, and estimated fuel cost wasted (**₹**).
+   - Evaluates **user-configurable Monitor Rules** (`Settings → Voice coach → Monitor rules`) locally on schedule (default every 1 minute, zero cloud cost) to detect high-RPM late upshifting, harsh acceleration, excessive stationary idling, engine overheating, and rich fuel trims.
+   - Speaks concise, actionable coaching suggestions on demand (when the driver taps **Play tip** in the split Drive hero or a tip's Play button) via **Sarvam Translate (`mayura:v1`)** + **Sarvam Bulbul TTS (`bulbul:v3`)**.
+   - **Reliability Guardrails**: All Sarvam API calls enforce a strict **5-second timeout**, and a global non-queuing **10-second UI lock** prevents duplicate taps from piling up when cellular connectivity is slow.
 
----
+2. **Hold-to-Ask Conversational Vehicle Insights Q&A (Dynamic SQLite + Text-to-SQL)**
+   - Buffers the first **5 OBD readings** from the connected vehicle to automatically discover all vehicle-supported PIDs, then dynamically creates two local SQLite tables (`expo-sqlite`, WAL mode): **`obd_readings`** (telemetry rows) and **`obd_schema_metadata`** (column catalog, units, and descriptions).
+   - Drivers press and hold **Hold to ask** in the `Coach` tab to ask any question about their vehicle or trip in Indian languages or English (e.g., *"What is my average speed?"*, *"Is my car polluting?"*, *"What was my max RPM?"*, *"How long did I idle?"*, *"Any engine fault codes?"*).
+   - **Token-Optimized & Deterministic**: **Sarvam Saaras STT (`saaras:v4`)** transcribes speech → **Sarvam Chat LLM (`sarvam-105b-conversations`)** sees **only `obd_schema_metadata`** (never raw rows), generates a read-only SQLite `SELECT` query, executes it deterministically via **`run_obd_sql_query`**, and speaks the concise answer back via **Sarvam Translate (`mayura:v1`)** + **Bulbul TTS (`bulbul:v3`)**.
 
-### Option 2: Standalone Offline iPhone App (Recommended for In-Car Use — No Expo / No Internet Needed)
+3. **OpenStreetMap Fuel Heatmap, Traffic-Signal Idling Zones & Proactive Geofence Alerts (`Map` Tab)**
+   - Renders an interactive **OpenStreetMap (Leaflet)** view showing **color-coded fuel-efficiency route polylines** (`≥15 km/L` green, `10–15 km/L` amber, `<10 km/L` red, idling blue), **geotagged alert hotspots** (150 m spatial clustering in SQLite `geo_alerts`), and **traffic-signal Idling Zones**.
+   - Immediately displays an English proactive recommendation banner and records it in a collapsible **Proximity recommendations** history whenever the vehicle approaches within 200 m of a past hotspot — even when **Auto voice** is OFF.
+   - When **Auto voice** is enabled, speaks a **locally cached Sarvam Bulbul WAV alert** (₹0 repeat API cost on daily commute hotspots); tapping any pin or route segment lets the driver hear an on-demand Sarvam voice explanation.
+   - Includes a **Clear alerts & map history** action to reset saved map hotspots, proximity recommendations, and route history.
 
-To run the app in your car with **no internet connection, no Wi-Fi, and no Expo Go / Metro server**, build and install a **Release** build directly onto your iPhone over USB. In Release mode, all JavaScript and assets (`beep.wav`) are bundled inside the iOS `.app` binary, and Bluetooth works completely offline.
-
-#### Step-by-step (macOS + Xcode + Free Apple ID)
-
-1. **Install Xcode** from the Mac App Store (free), then point macOS command-line tools to it:
-   ```bash
-   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-   ```
-2. **Prepare your iPhone**:
-   - Connect your iPhone to your Mac via USB and tap **Trust** on the iPhone.
-   - On your iPhone, enable **Developer Mode**: *Settings → Privacy & Security → Developer Mode → ON* (iPhone will restart).
-3. **Generate the native iOS project** (one-time, or after changing native plugins in `app.json`):
-   ```bash
-   npx expo prebuild --platform ios
-   ```
-4. **Configure Signing in Xcode** (one-time):
-   - Open `ios/vehiclein.xcworkspace` in Xcode (`open ios/*.xcworkspace`).
-   - Select the **vehiclein** target → **Signing & Capabilities**.
-   - Check **Automatically manage signing**, sign in with your Apple ID under **Team** (a free personal Apple ID works; note free provisioning profiles expire every 7 days and can be re-deployed anytime), and ensure **Bundle Identifier** is unique (e.g. `com.yourname.vehicleobd`).
-5. **Build and install the standalone Release app to your iPhone**:
-   ```bash
-   npx expo run:ios --device --configuration Release
-   ```
-   *(Or in Xcode: select your connected iPhone in the top device bar, choose **Product → Scheme → Edit Scheme → Run → Build Configuration: Release**, and press **Run ▶**.)*
-6. **Trust the developer certificate on iPhone** (first time only):
-   - On your iPhone, go to *Settings → General → VPN & Device Management* → tap your Apple ID → **Trust**.
-7. **Unplug and use offline in your car**:
-   - You can now disconnect the USB cable and turn off Wi-Fi/Cellular. The app launches standalone from your iPhone Home Screen, connects to your Vgate iCar Pro over Bluetooth, logs every 30s with a beep, stores up to 10 MB locally, and lets you export later when you're back online.
-
-#### Alternative: Cloud Build via EAS (No Local Xcode Needed, Requires Paid Apple Developer Account)
-
-```bash
-npx eas-cli@latest login
-npx eas-cli@latest build --profile preview --platform ios
-```
+4. **In-App Debugger & Connection Health (`Settings → Developer → Debugger & health`)**
+   - Monitors live health (`OK` / `SLOW` / `ERR` / `IDLE`), latency, and error counts across **Bluetooth/OBD Scanner**, **OBD-II ECU Telemetry**, **SQLite**, and all 4 **Sarvam AI** models (`STT`, `Reasoning`, `Translate`, `TTS`).
+   - Persists structured debug logs in `debug-logs.jsonl` with automatic **10 MB cap / 1 MB rollover**, category filters, native Share Sheet export, and a Clear action.
 
 ---
 
-## Using with Your Vgate iCar Pro OBD-II Adapter
+### 3.2 Vehicle Telemetry, Hardware & Offline Capabilities
 
-1. Plug the **Vgate iCar Pro BLE 4.0** into your vehicle's OBD-II port and turn the ignition **ON** (or start the engine).
-2. Ensure Bluetooth is enabled on your iPhone *(do **not** manually pair in iOS Bluetooth Settings — BLE connects directly inside the app)*.
-3. Open **Vehicle OBD Logger** and tap **Scan BLE Devices**.
-4. Tap your adapter (typically named `IOS-Vlink` or `Vgate`) to connect.
-5. The app automatically initializes ELM327, discovers all supported PIDs, and begins dumping data every **30 seconds** with a beep on each reading.
-6. Tap **Export & Share File** at any time to share all stored readings as a single JSON file via WhatsApp, Mail, AirDrop, or Files.
+- **Bluetooth LE Scanning & Auto-Connection**: Scans nearby BLE devices, highlights likely OBD-II adapters (`IOS-Vlink`, `Vgate`, `iCar`, `OBD`, `ELM327`), and connects directly via iOS CoreBluetooth without manual OS pairing. Initializes the ELM327 (`ATZ`, `ATE0`, `ATL0`, `ATS0`, `ATH0`) and uses **CAN-first protocol locking** (`ATSP6` → `ATSP7` → `ATSP0`) to reliably lock onto modern vehicles without `SEARCHING...`/`STOPPED` loops.
+- **Full Vehicle Diagnostics Discovery & Capture**: Queries SAE J1979 Mode 01 supported-PID bitmasks (`0100`–`01C0`) to discover **all Mode 01 PIDs supported by the vehicle** (re-discovering automatically when the ECU wakes up). Decodes 40+ standard PIDs — including **Odometer (`A6`)** and **Distance Since DTC Clear (`31`)** — while preserving raw hex for every PID, plus **Mode 03 (Active DTCs)**, **Mode 07 (Pending DTCs)**, **Mode 09 VIN (`0902`)**, **Adapter Battery Voltage (`ATRV`)**, and **Active Protocol (`ATDP`)**.
+- **Configurable Periodic Logging (1–60 Seconds)**: Non-overlapping polling loop with presets (`1s`, `5s`, `10s`, `30s`, `60s`), pause/resume, and on-demand **Dump Now**.
+- **GPS Geo-Tagging & Background Logging Mode**: Attaches live GPS (`latitude`, `longitude`, `altitude`, `accuracy`, `speedMps`, `heading`) to every reading, with an opt-in **Run in Background** mode (`bluetooth-central`, `location`, `audio`) so logging continues while the phone is locked or running navigation apps.
+- **Audio Confirmation Feedback**: Crisp beep (`assets/beep.wav`) on every captured reading, even when the iPhone silent switch is on, mixing cleanly with music and navigation audio.
+- **Bounded Local Offline Storage (10 MB FIFO) & Native Export**: Persists readings in `obd-readings.jsonl` (auto-pruning oldest records past 10 MB), includes a **Recent Readings Inspector** with full PID/DTC breakdowns, and packages all readings into a single timestamped `.json` file for native iOS Share Sheet export (`WhatsApp`, `Mail`, `AirDrop`, `Files`).
+- **Built-In Demo / Simulator Mode**: Simulates an ELM327 BLE adapter, realistic engine telemetry, and instant desk-demo map routes/hotspots so judges and developers can test the full voice coach, Text-to-SQL Q&A, and geofence alerts without being inside a car.
 
 ---
 
-## Project Structure
+## 4. Layered Application Architecture
 
-```text
-├── App.tsx                                   # 5-tab Colour Block app shell & live OBD/GPS/Coach state
-├── app.json                                  # Expo & iOS BLE/Mic/Location/SQLite/Audio config plugins
-├── metro.config.js                           # Metro resolver config for `sarvamai` native bundles
-├── product.md                                # Product vision, capabilities & roadmap
-├── tech_design.md                            # Technical design, architecture diagrams & module details
-├── .env.example                              # Template for EXPO_PUBLIC_SARVAM_API_KEY
-├── assets/beep.wav                           # Confirmation beep played on each reading
-└── src/
-    ├── audio/beep.ts                         # expo-audio beep player
-    ├── coach/                                # 100% Sarvam AI Voice Coach & Text-to-SQL engine
-    │   ├── monitors/                         # 5-min sliding window metrics & configurable static rules
-    │   ├── tools/                            # Modular ObdToolRegistry + read-only `run_obd_sql_query`
-    │   ├── reasoning/                        # Sarvam Chat LLM (`sarvam-105b-conversations`) + Mayura Translate
-    │   ├── scheduler/                        # Priority queue, cooldowns & periodic local check timer
-    │   ├── tts/                              # Sarvam Bulbul TTS (`bulbul:v3`) + local WAV cache playback
-    │   ├── stt/                              # Sarvam Saaras STT (`saaras:v4`) native multipart upload
-    │   └── orchestrator/                     # Central CoachOrchestrator coordinating all layers
-    ├── components/ColourBlockPrimitives.tsx  # Shared switches, Eco Score ring, interval ruler & 5-tab bar
-    ├── debug/debugLogger.ts                  # Component health tracker & 10 MB / 1 MB rollover debug logs
-    ├── location/locationTracker.ts           # Foreground & background GPS tracker
-    ├── map/geoHotspotStore.ts                # SQLite `geo_alerts` clustering, Idling Zones & geofence checks
-    ├── obd/                                  # BLE scanner, ELM327 client, Mode 01/03/07/09 PID & DTC decoders
-    ├── screens/                              # Drive, Map, Readings, ReadingDetail, Coach, Settings, MonitorRules, Debugger
-    ├── storage/                              # Dynamic SQLite store (`obdSqlStore`), JSONL storage & coach settings
-    ├── theme/colourBlock.ts                  # Subframe Colour Block design tokens
-    └── types/obd.ts                          # Shared OBD & storage TypeScript interfaces
-```
+| Layer | Responsibility | Implementation Stack |
+| :--- | :--- | :--- |
+| **1. Monitoring Layer** | Maintains a rolling **5-minute sliding window** of OBD-II readings, computes Eco Score / km/L / ₹ wasted, and evaluates user-configurable static rules (`Settings → Monitor rules`). | Local TypeScript (`src/coach/monitors/`) — deterministic, zero-latency, 100% on-device. |
+| **2. Dynamic SQLite & Tool Registry** | Auto-builds `obd_readings` + `obd_schema_metadata` after 5 vehicle readings and exposes strict read-only SQLite `SELECT` execution (`run_obd_sql_query`) to the Reasoning LLM. | `expo-sqlite` (`src/storage/obdSqlStore.ts`) + `ObdToolRegistry` (`src/coach/tools/`). |
+| **3. Reasoning & Translation Layer** | Combines **static eco-driving rules** (Feature 1) with **Sarvam Chat LLM (`sarvam-105b-conversations`)** Text-to-SQL tool-calling (Feature 2) + **Sarvam Translate (`mayura:v1`)** localization. | Official `sarvamai` SDK (`sarvamai/chat`, `sarvamai/text`) (`src/coach/reasoning/`) with 5s timeouts. |
+| **4. Scheduler & Orchestrator Layer** | Coordinates OBD ingestion, periodic local checks (`30 s` / `1 min` / `2 min` / `5 min`), Hold-to-Ask Q&A turns, geofence proximity alerts, and a global non-queuing **10s UI lock**. | `CoachOrchestrator` & `AnnouncementScheduler` (`src/coach/orchestrator/`, `src/coach/scheduler/`). |
+| **5. Text-to-Speech (TTS) Layer** | Synthesizes natural Indian-language speech across 11 languages and plays WAV audio cleanly through speakers / car Bluetooth, with local WAV caching for repeat geofence hotspots. | Official `sarvamai/textToSpeech` (`bulbul:v3`) + `expo-audio` (`src/coach/tts/`). |
+| **6. Speech-to-Text (STT) Layer** | Captures Hold-to-Ask voice queries via microphone (`expo-audio` `useAudioRecorder`) and transcribes multilingual/code-mixed speech. | `expo-file-system` native multipart upload → Sarvam `saaras:v4` (`src/coach/stt/`). |
+| **7. Map & Diagnostics Layer** | Clusters geotagged fuel/idling hotspots (`geo_alerts`), draws OpenStreetMap km/L route heatmaps, fires proactive proximity alerts, and tracks 7-component health + 10 MB rollover logs. | Leaflet + OpenStreetMap (`src/map/`, `src/screens/MapScreen.tsx`) & `DebugLogger` (`src/debug/`). |
 
-## Useful Commands
+---
 
-```bash
-# TypeScript type check
-npx tsc --noEmit
+## 5. Captured Reading Data Schema (Summary)
 
-# Start Expo dev server
-npx expo start
+Each stored/exported reading record includes:
+- **Metadata**: `id`, `timestamp` (ISO-8601), `epochMs`, `durationMs`, `deviceName`, `deviceId`, `simulated`, `pidsDiscoveredFromVehicle`
+- **Vehicle & Adapter Info**: `elmVersion`, `protocol`, `batteryVoltage`, `vin`
+- **Location**: `latitude`, `longitude`, `altitude`, `accuracy`, `speedMps`, `heading`, `timestamp`
+- **Diagnostics**: `activeDtcs[]`, `pendingDtcs[]`, `supportedPids[]`
+- **Telemetry**: `pids` (map of decoded `{ pid, name, raw, value, unit }`) and `rawDump` (raw ELM327 command-to-response map)
 
-# Generate native ios/android projects from app.json
-npx expo prebuild
-```
+---
+
+## 6. Implementation Phasing
+
+- **Phase 1 (Completed):** Colour Block UI (Drive split hero, Readings, Reading Detail, Coach, Settings + Monitor Rules sub-page), 5-minute sliding window monitors, configurable rules, and manual-tap Sarvam Bulbul TTS across 11 Indian languages.
+- **Phase 2 (Completed):** **Hold-to-Ask** voice Q&A powered end-to-end by a single Sarvam API key (`Saaras v4` STT → `sarvam-105b-conversations` Text-to-SQL over dynamic `expo-sqlite` `obd_schema_metadata` → `Mayura` Translate → `Bulbul v3` TTS).
+- **Phase 3 (Completed):** **OpenStreetMap `Map` tab** (color-coded km/L route heatmap, 150 m clustered geotagged hotspots & Idling Zones, proactive geofence English recommendations + collapsible history + cached Auto-Voice Sarvam alerts, clear history), **In-App Debugger & Health** screen (10 MB / 1 MB rollover logs), CAN-first ELM327 protocol lock, Odometer PID `A6`, and 5s API timeout / 10s non-queuing UI lock.
+- **Future Directions:** Trip segmentation, manufacturer-specific extended PIDs (Mode 22), Apple CarPlay (`Driving Task` entitlement), and drop-in migration to **Sarvam Edge** on-device runtimes.
+
+---
+
+## 7. Further Documentation
+
+- **[`developer.md`](./developer.md)** — Prerequisites, `.env` setup, running in Expo Go (Demo Mode), building the standalone offline iOS Release app, Vgate iCar Pro BLE guide, project structure, and dev commands.
+- **[`tech_design.md`](./tech_design.md)** — Detailed architecture diagrams, module contracts, SQLite schema, BLE protocol locking, and Sarvam AI pipeline internals.

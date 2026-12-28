@@ -4,6 +4,7 @@ import { TextClient } from 'sarvamai/text';
 import { debugLogger } from '../../debug/debugLogger';
 import { ObdColumnMetadata, obdSqlStore } from '../../storage/obdSqlStore';
 import { WindowSample } from '../monitors/telemetryMetrics';
+import { SARVAM_API_TIMEOUT_MS, withTimeout } from '../timeout';
 import { defaultObdToolRegistry, ObdToolRegistry } from '../tools/obdToolRegistry';
 import { ReasoningAlertInput, ReasoningQueryInput, ReasoningResult } from '../types';
 
@@ -152,15 +153,22 @@ export class HybridReasoningEngine implements ReasoningEngine {
 
     let firstResponse;
     try {
-      // Turn 1: Sarvam LLM sees ONLY `obd_schema_metadata` and forms a SQLite SELECT query
-      firstResponse = await this.chatClient.completions({
-        model,
-        messages,
-        tools,
-        tool_choice: 'auto',
-        temperature: 0.1,
-        max_tokens: 240,
-      });
+      // Turn 1: Sarvam LLM sees ONLY `obd_schema_metadata` and forms a SQLite SELECT query (5s timeout)
+      firstResponse = await withTimeout(
+        this.chatClient.completions(
+          {
+            model,
+            messages,
+            tools,
+            tool_choice: 'auto',
+            temperature: 0.1,
+            max_tokens: 240,
+          },
+          { timeoutInSeconds: SARVAM_API_TIMEOUT_MS / 1000, maxRetries: 0 }
+        ),
+        SARVAM_API_TIMEOUT_MS,
+        'Sarvam Reasoning'
+      );
     } catch (err) {
       const latencyMs = Date.now() - reasoningStartMs;
       const errMsg = err instanceof Error ? err.message : 'Sarvam Chat LLM failed';
@@ -209,14 +217,21 @@ export class HybridReasoningEngine implements ReasoningEngine {
       }
 
       try {
-        const secondResponse = await this.chatClient.completions({
-          model,
-          messages,
-          tools,
-          tool_choice: 'none',
-          temperature: 0.2,
-          max_tokens: 180,
-        });
+        const secondResponse = await withTimeout(
+          this.chatClient.completions(
+            {
+              model,
+              messages,
+              tools,
+              tool_choice: 'none',
+              temperature: 0.2,
+              max_tokens: 180,
+            },
+            { timeoutInSeconds: SARVAM_API_TIMEOUT_MS / 1000, maxRetries: 0 }
+          ),
+          SARVAM_API_TIMEOUT_MS,
+          'Sarvam Reasoning'
+        );
 
         finalAnswerEn = secondResponse.choices?.[0]?.message?.content?.trim() ?? finalAnswerEn;
       } catch (err) {
@@ -285,13 +300,20 @@ export class HybridReasoningEngine implements ReasoningEngine {
 
     const startMs = Date.now();
     try {
-      const response = await this.textClient.translate({
-        input: text,
-        source_language_code: 'en-IN',
-        target_language_code: targetLanguageCode as SarvamAI.TranslateTargetLanguage,
-        model: 'mayura:v1',
-        mode: 'modern-colloquial',
-      });
+      const response = await withTimeout(
+        this.textClient.translate(
+          {
+            input: text,
+            source_language_code: 'en-IN',
+            target_language_code: targetLanguageCode as SarvamAI.TranslateTargetLanguage,
+            model: 'mayura:v1',
+            mode: 'modern-colloquial',
+          },
+          { timeoutInSeconds: SARVAM_API_TIMEOUT_MS / 1000, maxRetries: 0 }
+        ),
+        SARVAM_API_TIMEOUT_MS,
+        'Sarvam Translate'
+      );
       const latencyMs = Date.now() - startMs;
       debugLogger.updateHealth('sarvam_translate', {
         status: latencyMs > 4000 ? 'degraded' : 'healthy',

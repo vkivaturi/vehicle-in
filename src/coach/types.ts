@@ -305,6 +305,8 @@ export interface CoachConfig {
 export interface CoachStateSnapshot {
   enabled: boolean;
   proactiveGeoVoiceEnabled: boolean;
+  /** Global lock: true whenever ANY Sarvam API / audio request is in progress (max 10s cap) */
+  sarvamBusy: boolean;
   isSpeaking: boolean;
   isProcessing: boolean;
   isListening: boolean;

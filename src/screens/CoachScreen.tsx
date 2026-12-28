@@ -58,8 +58,8 @@ export function CoachScreen({
   const {
     tripSummary,
     sqlStatus,
+    sarvamBusy,
     isSpeaking,
-    isProcessing,
     isListening,
     recentAnnouncements,
     lastVoiceQuery,
@@ -77,7 +77,7 @@ export function CoachScreen({
       onOpenSettingsForKey();
       return;
     }
-    if (isProcessing || isRecordingActiveRef.current) {
+    if (sarvamBusy || isRecordingActiveRef.current) {
       return;
     }
 
@@ -198,19 +198,19 @@ export function CoachScreen({
         </View>
       </View>
 
-      {/* Hold to Ask Card (Feature 2: Sarvam Saaras STT + Sarvam Reasoning LLM + Average Speed Tool) */}
+      {/* Hold to Ask Card (Feature 2: Sarvam Saaras STT + Sarvam Reasoning LLM) */}
       <Pressable
         onPressIn={handleHoldStart}
         onPressOut={handleHoldEnd}
-        disabled={isProcessing}
+        disabled={sarvamBusy}
         style={({ pressed }) => [
           styles.askCard,
           (isHoldingMic || isListening || pressed) && styles.askCardListening,
-          isProcessing && styles.askCardBusy,
+          sarvamBusy && styles.askCardBusy,
         ]}
       >
         <View style={[styles.micCircle, (isHoldingMic || isListening) && styles.micCircleActive]}>
-          {isProcessing ? (
+          {sarvamBusy ? (
             <ActivityIndicator size="small" color={COLORS.white} />
           ) : (
             <Text style={styles.micGlyph}>🎙</Text>
@@ -220,8 +220,8 @@ export function CoachScreen({
           <Text style={styles.askTitle}>
             {isHoldingMic || isListening
               ? 'Listening… release to ask'
-              : isProcessing
-                ? 'Thinking with Sarvam AI…'
+              : sarvamBusy
+                ? 'Processing with Sarvam AI…'
                 : 'Hold to ask'}
           </Text>
           <Text style={styles.askPrompt}>
@@ -302,7 +302,7 @@ export function CoachScreen({
 
                 <TouchableOpacity
                   activeOpacity={0.8}
-                  disabled={!hasSarvamKey || isProcessing}
+                  disabled={!hasSarvamKey || sarvamBusy}
                   onPress={() => {
                     coachOrchestrator.speakTestAnnouncement(item.suggestion.textEn).catch(() => {});
                   }}
@@ -355,7 +355,7 @@ export function CoachScreen({
 
         <TouchableOpacity
           activeOpacity={0.85}
-          disabled={isProcessing}
+          disabled={sarvamBusy}
           onPress={() => {
             if (!hasSarvamKey) {
               onOpenSettingsForKey();
@@ -363,9 +363,9 @@ export function CoachScreen({
             }
             coachOrchestrator.speakTestAnnouncement().catch(() => {});
           }}
-          style={styles.testVoiceBtn}
+          style={[styles.testVoiceBtn, sarvamBusy && styles.askCardBusy]}
         >
-          {isProcessing || isSpeaking ? (
+          {sarvamBusy ? (
             <ActivityIndicator size="small" color={COLORS.ink} />
           ) : (
             <Text style={styles.testVoiceBtnText}>

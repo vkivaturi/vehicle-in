@@ -4,6 +4,7 @@ import { File, Paths } from 'expo-file-system';
 import type { SarvamAI } from 'sarvamai';
 import { TextToSpeechClient } from 'sarvamai/textToSpeech';
 import { debugLogger } from '../../debug/debugLogger';
+import { SARVAM_API_TIMEOUT_MS, withTimeout } from '../timeout';
 import { TtsSynthesisRequest, TtsSynthesisResult } from '../types';
 
 export interface TtsService {
@@ -60,15 +61,22 @@ export class SarvamTtsService implements TtsService {
     let response: SarvamAI.TextToSpeechResponse;
     try {
       debugLogger.log('info', 'sarvam', `Bulbul TTS request (${request.languageCode}, ${speaker})`, `${cleanText.length} chars`);
-      response = await client.convert({
-        text: cleanText,
-        language_code: request.languageCode as SarvamAI.TextToSpeechLanguage,
-        speaker,
-        model,
-        pace: request.pace ?? 1.0,
-        speech_sample_rate: 22050,
-        enable_preprocessing: true,
-      });
+      response = await withTimeout(
+        client.convert(
+          {
+            text: cleanText,
+            language_code: request.languageCode as SarvamAI.TextToSpeechLanguage,
+            speaker,
+            model,
+            pace: request.pace ?? 1.0,
+            speech_sample_rate: 22050,
+            enable_preprocessing: true,
+          },
+          { timeoutInSeconds: SARVAM_API_TIMEOUT_MS / 1000, maxRetries: 0 }
+        ),
+        SARVAM_API_TIMEOUT_MS,
+        'Sarvam TTS'
+      );
     } catch (err) {
       const latencyMs = Date.now() - startMs;
       const statusCode =
