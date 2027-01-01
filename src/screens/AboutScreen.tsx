@@ -5,7 +5,7 @@ import { SUPPORTED_LANGUAGES } from '../coach';
 import { COLORS, RADII } from '../theme/colourBlock';
 
 export const APP_VERSION = appConfig.expo.version;
-export const LAST_BUILD_DATE = process.env.EXPO_PUBLIC_BUILD_DATE || '28 Dec 2026';
+export const LAST_BUILD_DATE = process.env.EXPO_PUBLIC_BUILD_DATE || '29 Dec 2026';
 
 export interface AboutScreenProps {
   onBack: () => void;

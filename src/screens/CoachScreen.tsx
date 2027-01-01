@@ -4,11 +4,10 @@ import {
   setAudioModeAsync,
   useAudioRecorder,
 } from 'expo-audio';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -67,20 +66,73 @@ export function CoachScreen({
   } = snapshot;
 
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const [isHoldingMic, setIsHoldingMic] = useState(false);
+  const [isRecordingMic, setIsRecordingMic] = useState(false);
   const [tipsExpanded, setTipsExpanded] = useState(false);
-  const pressStartedAtRef = useRef<number>(0);
+  const recordingStartedAtRef = useRef<number>(0);
   const isRecordingActiveRef = useRef<boolean>(false);
+  const isTogglingRef = useRef<boolean>(false);
 
-  const handleHoldStart = async () => {
+  // Stop recording cleanly if user switches tabs while mic is active
+  useEffect(() => {
+    return () => {
+      if (isRecordingActiveRef.current) {
+        isRecordingActiveRef.current = false;
+        audioRecorder.stop().catch(() => {});
+        coachOrchestrator.setListeningState(false);
+      }
+    };
+  }, [audioRecorder]);
+
+  const handleToggleRecording = async () => {
     if (!hasSarvamKey) {
       onOpenSettingsForKey();
       return;
     }
-    if (sarvamBusy || isRecordingActiveRef.current) {
+    if (isTogglingRef.current) {
       return;
     }
 
+    // Tap 2: Stop recording and send to Sarvam AI
+    if (isRecordingActiveRef.current) {
+      isTogglingRef.current = true;
+      isRecordingActiveRef.current = false;
+      setIsRecordingMic(false);
+      const durationMs = Date.now() - recordingStartedAtRef.current;
+
+      try {
+        await audioRecorder.stop();
+        // Reset iOS audio session to speaker/Bluetooth playback before Bulbul TTS speaks
+        await setAudioModeAsync({
+          allowsRecording: false,
+          playsInSilentMode: true,
+          interruptionMode: 'duckOthers',
+        });
+
+        const recordedUri = audioRecorder.uri;
+        if (durationMs < 350 || !recordedUri) {
+          coachOrchestrator.setListeningState(false);
+          return;
+        }
+
+        await coachOrchestrator.handleDriverVoiceQuery(recordedUri);
+      } catch (err) {
+        coachOrchestrator.setListeningState(false);
+        Alert.alert(
+          'Voice query failed',
+          err instanceof Error ? err.message : 'Could not process voice recording.'
+        );
+      } finally {
+        isTogglingRef.current = false;
+      }
+      return;
+    }
+
+    // Tap 1: Start recording
+    if (sarvamBusy) {
+      return;
+    }
+
+    isTogglingRef.current = true;
     try {
       const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
@@ -99,51 +151,19 @@ export function CoachScreen({
 
       await audioRecorder.prepareToRecordAsync();
       audioRecorder.record();
-      pressStartedAtRef.current = Date.now();
+      recordingStartedAtRef.current = Date.now();
       isRecordingActiveRef.current = true;
-      setIsHoldingMic(true);
+      setIsRecordingMic(true);
     } catch (err) {
       coachOrchestrator.setListeningState(false);
       isRecordingActiveRef.current = false;
-      setIsHoldingMic(false);
+      setIsRecordingMic(false);
       Alert.alert(
         'Recording error',
         err instanceof Error ? err.message : 'Could not start microphone recording.'
       );
-    }
-  };
-
-  const handleHoldEnd = async () => {
-    if (!isRecordingActiveRef.current) {
-      return;
-    }
-
-    isRecordingActiveRef.current = false;
-    setIsHoldingMic(false);
-    const heldMs = Date.now() - pressStartedAtRef.current;
-
-    try {
-      await audioRecorder.stop();
-      // Reset iOS audio session to speaker/Bluetooth playback before Bulbul TTS speaks
-      await setAudioModeAsync({
-        allowsRecording: false,
-        playsInSilentMode: true,
-        interruptionMode: 'duckOthers',
-      });
-
-      const recordedUri = audioRecorder.uri;
-      if (heldMs < 350 || !recordedUri) {
-        coachOrchestrator.setListeningState(false);
-        return;
-      }
-
-      await coachOrchestrator.handleDriverVoiceQuery(recordedUri);
-    } catch (err) {
-      coachOrchestrator.setListeningState(false);
-      Alert.alert(
-        'Voice query failed',
-        err instanceof Error ? err.message : 'Could not process voice recording.'
-      );
+    } finally {
+      isTogglingRef.current = false;
     }
   };
 
@@ -198,36 +218,38 @@ export function CoachScreen({
         </View>
       </View>
 
-      {/* Hold to Ask Card (Feature 2: Sarvam Saaras STT + Sarvam Reasoning LLM) */}
-      <Pressable
-        onPressIn={handleHoldStart}
-        onPressOut={handleHoldEnd}
-        disabled={sarvamBusy}
-        style={({ pressed }) => [
+      {/* Tap to Ask Card (Feature 2: Sarvam Saaras STT + Sarvam Reasoning LLM) */}
+      <TouchableOpacity
+        activeOpacity={0.85}
+        onPress={handleToggleRecording}
+        disabled={sarvamBusy && !isRecordingMic}
+        style={[
           styles.askCard,
-          (isHoldingMic || isListening || pressed) && styles.askCardListening,
-          sarvamBusy && styles.askCardBusy,
+          (isRecordingMic || isListening) && styles.askCardListening,
+          sarvamBusy && !isRecordingMic && styles.askCardBusy,
         ]}
       >
-        <View style={[styles.micCircle, (isHoldingMic || isListening) && styles.micCircleActive]}>
-          {sarvamBusy ? (
+        <View style={[styles.micCircle, (isRecordingMic || isListening) && styles.micCircleActive]}>
+          {sarvamBusy && !isRecordingMic ? (
             <ActivityIndicator size="small" color={COLORS.white} />
           ) : (
-            <Text style={styles.micGlyph}>🎙</Text>
+            <Text style={styles.micGlyph}>{isRecordingMic || isListening ? '■' : '🎙'}</Text>
           )}
         </View>
         <View style={styles.flex1}>
           <Text style={styles.askTitle}>
-            {isHoldingMic || isListening
-              ? 'Listening… release to ask'
+            {isRecordingMic || isListening
+              ? 'Listening… tap when done'
               : sarvamBusy
                 ? 'Processing with Sarvam AI…'
-                : 'Hold to ask'}
+                : 'Tap to ask'}
           </Text>
           <Text style={styles.askPrompt}>
-            {hasSarvamKey
-              ? '“What is my average speed or max RPM?”'
-              : 'Tap to add your Sarvam API key in Settings'}
+            {isRecordingMic || isListening
+              ? 'Speak your question, then tap again to send'
+              : hasSarvamKey
+                ? '“What is my average speed or max RPM?”'
+                : 'Tap to add your Sarvam API key in Settings'}
           </Text>
           <Text style={styles.askSoon}>
             {sqlStatus.ready
@@ -235,7 +257,7 @@ export function CoachScreen({
               : `Calibrating sensors (${sqlStatus.bufferedCount}/${sqlStatus.requiredCount} readings)`}
           </Text>
         </View>
-      </Pressable>
+      </TouchableOpacity>
 
       {/* Latest Voice Q&A Turn Result */}
       {lastVoiceQuery ? (
